@@ -38,7 +38,7 @@ Open it from **Tools › Avi Creator Essentials › Ear Shaper (Bunny Ears)…**
 3. **Select**: paint over the ears (left-drag, **Ctrl** removes), or use the **Linked** tool / the **L** key to take a whole UV island or connected mesh part at once (Shift+L removes), or press **Find ear bones** then **Select vertices weighted to these bones**. Symmetry does both ears at once. **Blend into surroundings** controls how softly each part's change fades out.
 4. **Shape**: for an Ear part, drag the arrow at the tip (or use **Length**), raise **Bunny profile** to turn the pointed triangle into a rounded oval, and use Width, Thickness, Curl, Bend, Twist and Tilt to taste. For an Inner fluff part, set how much it stretches with the ear, where it starts and ends, its width, thickness, and how far it sits in the ear.
 5. **Sculpt**: Grab, Smooth and Inflate (Shift deflates) for hand finishing. It is its own layer, so you can still change the sliders afterwards.
-6. **Finish**: choose **Blend shape** (the original ears are kept and the bunny ears are a shape you can toggle in-game, on by default) or **Bake**. The new mesh is saved in `Assets/AviCreatorEssentials/Generated/EarShaper` and the original mesh is not changed.
+6. **Finish**: choose **Blend shape** (the original ears are kept and the bunny ears are a shape you can toggle in-game, on by default) or **Bake**. The new mesh is saved in `Assets/Avi Creator Essentials Data/Generated/EarShaper` and the original mesh is not changed.
 
 To adjust later, add the same mesh again and press **Resume shaping**. Keep the `…_EarShaperSettings.asset` file that was saved next to the mesh; it holds your parts, selections, sliders and sculpting.
 
@@ -51,7 +51,7 @@ Open it from **Tools › Avi Creator Essentials › Tail Shaper (Bunny Tail)…*
 1. Pick the avatar root, add the mesh with the tail (and a separate fluff mesh if there is one), and press **Start shaping**.
 2. **Select**: press **Find tail bones**, then **Select tail from bones (and find the fluff)**. The main tail surface turns orange (Tail) and the tufts green (Fluff). Fix anything with the brush or with **L** / **Shift+L** over a piece, switching between Tail and Fluff at the top. Lower **Fluff detection** if tufts are missed, raise it if parts of the tail are taken as fluff.
 3. **Shape**: start with a preset (**Bunny tail**, **Big puff**, **Cotton ball**), then adjust Length (or drag the arrow at the tip), Width, Bunny roundness, Neck, Straighten, Tilt and Turn. The fluff sliders set each tuft's size, how far they spread over the ball, how much they stand out and how deep they sit. If the ball ends up at the wrong end, tick **Swap root and tip**.
-4. **Finish**: **Blend shape** (on by default, toggle it in-game) or **Bake**. The new mesh is saved in `Assets/AviCreatorEssentials/Generated/TailShaper`. Add the same mesh again and press **Resume shaping** to adjust later; keep the `…_TailShaperSettings.asset` file.
+4. **Finish**: **Blend shape** (on by default, toggle it in-game) or **Bake**. The new mesh is saved in `Assets/Avi Creator Essentials Data/Generated/TailShaper`. Add the same mesh again and press **Resume shaping** to adjust later; keep the `…_TailShaperSettings.asset` file.
 
 ## Polygon Hider
 
@@ -60,7 +60,7 @@ Open it from **Tools › Avi Creator Essentials › Remove or Hide Polygons…**
 1. Add the mesh(es) and press **Start selecting**.
 2. Hover a piece and press **L** to select the whole connected piece (**Shift+L** removes), or click with the Linked tool (Ctrl+click removes). **Link by** Mesh part takes everything connected; UV island stops at UV seams. The **Brush** paints single polygons. Grow, Shrink, Invert, the material buttons and Symmetry help, and **Preview without the selection** shows the result (and lets you pick what was behind).
 3. **Remove** deletes the polygons from the new mesh. **Hide** keeps them and adds a blend shape (100 = hidden) for an in-game toggle.
-4. The new mesh is saved in `Assets/AviCreatorEssentials/Generated/PolygonHider` and the original is never changed. Add the same mesh again and press **Resume** to change the selection.
+4. The new mesh is saved in `Assets/Avi Creator Essentials Data/Generated/PolygonHider` and the original is never changed. Add the same mesh again and press **Resume** to change the selection.
 
 ## Avatar Painter
 

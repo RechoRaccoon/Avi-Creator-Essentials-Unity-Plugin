@@ -36,7 +36,7 @@ namespace AviCreatorEssentials
         enum LinkMode { UVIsland, MeshPart }
         enum OutAction { Remove, HideBlendShape }
 
-        const string Folder = "Assets/AviCreatorEssentials/Generated/PolygonHider";
+        const string Folder = APUtil.DataRoot + "/Generated/PolygonHider";
         static readonly Color SelColor = new Color(1f, 0.2f, 0.25f, 1f);
 
         class PT
@@ -74,7 +74,7 @@ namespace AviCreatorEssentials
         bool m_Symmetry;
         bool m_PreviewHidden;
 
-        OutAction m_Action = OutOutAction.HideBlendShape;
+        OutAction m_Action = OutAction.HideBlendShape;
         string m_ShapeName = "HiddenParts";
         bool m_DefaultOn = true;
 

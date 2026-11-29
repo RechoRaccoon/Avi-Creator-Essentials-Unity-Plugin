@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.23.1
+
+- Fixed a compile error in the Polygon Hider (`OutOutAction`) that stopped the whole package from compiling, so 0.23.0's new tools (Tail Shaper, Remove or Hide Polygons) never showed up in the menu.
+- Fixed package updates deleting your shaped meshes. The update cleanup that removes old hand-copied installs deleted the whole `Assets/AviCreatorEssentials` folder, which is where the Ear Shaper saved its meshes. The cleanup now only removes that folder's old `Editor` scripts, and the Ear Shaper, Tail Shaper and Polygon Hider now save to `Assets/Avi Creator Essentials Data/Generated` like the other tools. Anything still in the old folder is moved there automatically (avatars keep pointing at the same meshes, and Resume still works).
+
 ## 0.23.0
 
 - New **Tail Shaper** (Tools › Avi Creator Essentials › Tail Shaper (Bunny Tail)…, or right-click a mesh › Reshape Tail…): turns a long tail (or any tail) into a short, round bunny tail right on the mesh. Only vertex positions move, so bones, weights, UVs and other blend shapes are untouched.

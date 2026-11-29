@@ -44,7 +44,7 @@ namespace AviCreatorEssentials
 
         const int PB = 14;       // profile bins along the ear
         const int LutK = 32;     // centerline samples
-        const string Folder = "Assets/AviCreatorEssentials/Generated/EarShaper";
+        const string Folder = APUtil.DataRoot + "/Generated/EarShaper";
 
         class ShapeTarget
         {

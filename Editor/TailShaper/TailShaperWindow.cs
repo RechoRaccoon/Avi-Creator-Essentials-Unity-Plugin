@@ -43,7 +43,7 @@ namespace AviCreatorEssentials
 
         const int M = 40;        // samples along the centre line
         const int K = 20;        // bins used while fitting
-        const string Folder = "Assets/AviCreatorEssentials/Generated/TailShaper";
+        const string Folder = APUtil.DataRoot + "/Generated/TailShaper";
         static readonly Color TailColor = new Color(1f, 0.55f, 0.1f, 1f);
         static readonly Color FluffColor = new Color(0.3f, 0.85f, 0.35f, 1f);
 
