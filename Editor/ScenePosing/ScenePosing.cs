@@ -114,11 +114,33 @@ namespace AviCreatorEssentials
             }
         }
 
-        /// <summary>Keeps clothing bones on their body bones every editor frame (also while scrubbing animations).</summary>
+        static bool s_SyncWasActive;
+
+        /// <summary>
+        /// Clothing only follows the body while you're posing (the Bone Posing tool is on) or animating (the Animation
+        /// window is previewing or recording). The rest of the time nothing is touched, so objects can be moved freely:
+        /// syncing all the time pinned anything with its own Hips bone under the avatar (an outfit, or a prop like a
+        /// tail with its own armature) to the body, so dragging it did nothing and undo made it jump.
+        /// </summary>
+        static bool SyncActive
+        {
+            get
+            {
+                try { return ToolManager.activeToolType == typeof(ScenePoseTool) || AnimationMode.InAnimationMode(); }
+                catch (Exception) { return false; }
+            }
+        }
+
+        /// <summary>Keeps clothing bones on their body bones every editor frame while posing or animating.</summary>
         static void SyncTick()
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating) return;
             if (EditorApplication.timeSinceStartup < s_SettleUntil) return;
+            bool active = SyncActive;
+            // starting to pose or animate: take the clothing offsets from where everything is now
+            if (active && !s_SyncWasActive) s_Dirty = true;
+            s_SyncWasActive = active;
+            if (!active) return;
             if (s_Avatar == null || !SyncClothing) return;
             var linker = Linker;
             if (linker == null || !linker.HasClothing) return;

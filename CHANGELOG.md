@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.1
+
+- **Fixed: objects under the avatar couldn't be moved.** Scene Posing's "Keep clothing in sync" ran every editor frame, even when you weren't posing. It snapped every armature under the avatar that has its own Hips bone (an outfit, or a prop such as a bunny tail with its own armature) back onto the body's bones. Dragging such an object changed its transform, but the mesh stayed where it was, and undo or a hierarchy change re-recorded the offset, so things jumped to places you never put them. Clothing now only follows the body while the Bone Posing tool is active or the Animation window is previewing or recording, and the offsets are taken fresh from where everything is each time that starts.
+
 ## 0.25.0
 
 - **Fixed: re-applying after Resume did nothing, or made the mesh disappear.** All three mesh tools (Ear Shaper, Tail Shaper, Polygon Hider) overwrote the earlier result mesh in place when you applied again. A Skinned Mesh Renderer that was already using it kept drawing the old data (so the change didn't show), or stopped drawing completely when the vertex count changed ("Rendering stopped because the data for mesh … does not match the expected mesh data size"). Every apply now saves a new mesh file and puts that on the avatar. The earlier file is kept, so Ctrl+Z still goes back to it.
