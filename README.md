@@ -44,6 +44,24 @@ To adjust later, add the same mesh again and press **Resume shaping**. Keep the 
 
 Because bone weights stay where they are, the ears keep moving with your ear bones. Stretching ears stretches their texture, which you can repaint in the Avatar Painter.
 
+## Tail Shaper
+
+Open it from **Tools › Avi Creator Essentials › Tail Shaper (Bunny Tail)…**, or right-click a mesh in the Hierarchy › **Avi Creator Essentials › Reshape Tail…**. It turns a long tail into a short, round bunny tail on the mesh itself, without touching bones, bone weights or UVs.
+
+1. Pick the avatar root, add the mesh with the tail (and a separate fluff mesh if there is one), and press **Start shaping**.
+2. **Select**: press **Find tail bones**, then **Select tail from bones (and find the fluff)**. The main tail surface turns orange (Tail) and the tufts green (Fluff). Fix anything with the brush or with **L** / **Shift+L** over a piece, switching between Tail and Fluff at the top. Lower **Fluff detection** if tufts are missed, raise it if parts of the tail are taken as fluff.
+3. **Shape**: start with a preset (**Bunny tail**, **Big puff**, **Cotton ball**), then adjust Length (or drag the arrow at the tip), Width, Bunny roundness, Neck, Straighten, Tilt and Turn. The fluff sliders set each tuft's size, how far they spread over the ball, how much they stand out and how deep they sit. If the ball ends up at the wrong end, tick **Swap root and tip**.
+4. **Finish**: **Blend shape** (on by default, toggle it in-game) or **Bake**. The new mesh is saved in `Assets/AviCreatorEssentials/Generated/TailShaper`. Add the same mesh again and press **Resume shaping** to adjust later; keep the `…_TailShaperSettings.asset` file.
+
+## Polygon Hider
+
+Open it from **Tools › Avi Creator Essentials › Remove or Hide Polygons…**, or right-click a mesh › **Avi Creator Essentials › Remove or Hide Polygons…**. Use it to get rid of parts of a model such as hair strands, saber teeth or a horn.
+
+1. Add the mesh(es) and press **Start selecting**.
+2. Hover a piece and press **L** to select the whole connected piece (**Shift+L** removes), or click with the Linked tool (Ctrl+click removes). **Link by** Mesh part takes everything connected; UV island stops at UV seams. The **Brush** paints single polygons. Grow, Shrink, Invert, the material buttons and Symmetry help, and **Preview without the selection** shows the result (and lets you pick what was behind).
+3. **Remove** deletes the polygons from the new mesh. **Hide** keeps them and adds a blend shape (100 = hidden) for an in-game toggle.
+4. The new mesh is saved in `Assets/AviCreatorEssentials/Generated/PolygonHider` and the original is never changed. Add the same mesh again and press **Resume** to change the selection.
+
 ## Avatar Painter
 
 Open it from **Tools › Avi Creator Essentials › Avatar Painter**, or right-click your avatar in the Hierarchy › **Avi Creator Essentials › Paint This Avatar**. Then press **Start painting**.

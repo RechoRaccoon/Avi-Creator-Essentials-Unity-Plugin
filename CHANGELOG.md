@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.23.0
+
+- New **Tail Shaper** (Tools › Avi Creator Essentials › Tail Shaper (Bunny Tail)…, or right-click a mesh › Reshape Tail…): turns a long tail (or any tail) into a short, round bunny tail right on the mesh. Only vertex positions move, so bones, weights, UVs and other blend shapes are untouched.
+  - **Select**: the tail surface and its fluff are two parts (orange and green). **Select tail from bones** picks everything weighted to the tail bone, keeps the main tail surface as the tail and finds the fluff for you: separate pieces, plus anything that sticks out of the tail's tube (**Fluff detection** sets how far). Fix it with the brush or L / Shift+L.
+  - **Shape**: the tool fits the tail's centre line and thickness, then squeezes it into a ball. Sliders for length (also an arrow at the tip), width, bunny roundness, neck, straighten, tilt and turn. Each tuft of fluff is moved onto the ball as a whole piece, keeping its shape and its angle to the surface, with sliders for size, shrinking with the tail, spreading over the ball, stand-out angle and push out / in. Fluff that wraps around the tail (a collar) is bent along the new surface instead. Presets: Bunny tail, Big puff, Cotton ball.
+  - **Finish**: a blend shape (on by default) or baked, saved in `Assets/AviCreatorEssentials/Generated/TailShaper`. Reopen with **Resume shaping**. Full undo (Ctrl+Z).
+- New **Polygon Hider** (Tools › Avi Creator Essentials › Remove or Hide Polygons…, or right-click a mesh): pick parts of a mesh, such as hair strands, saber teeth or a horn, with linked select (L adds the connected piece under the cursor, Shift+L removes, by mesh part or UV island), a brush, a whole material, Grow, Shrink and Invert, with symmetry and a preview without the selection. Then **Remove** them (deleted from the new mesh, lowering the polygon count) or **Hide** them with a blend shape that shrinks each piece to a point, for an in-game toggle. Bone weights, UVs, materials and blend shapes are kept, the original mesh is never changed, and the selection can be reopened with **Resume**.
+
 ## 0.22.1
 
 - **Ear Shaper undo covers everything.** It now uses Unity's own Undo, so Ctrl+Z / Ctrl+Y and Edit › Undo / Redo work from anywhere (Scene view or window), and there are Undo and Redo buttons. Slider drags (each drag is one step, typing in a field too), the length arrow, presets, blend distance, part type changes, selection, linking and sculpting are all undoable.
