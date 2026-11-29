@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.25.0
+
+- **Fixed: re-applying after Resume did nothing, or made the mesh disappear.** All three mesh tools (Ear Shaper, Tail Shaper, Polygon Hider) overwrote the earlier result mesh in place when you applied again. A Skinned Mesh Renderer that was already using it kept drawing the old data (so the change didn't show), or stopped drawing completely when the vertex count changed ("Rendering stopped because the data for mesh … does not match the expected mesh data size"). Every apply now saves a new mesh file and puts that on the avatar. The earlier file is kept, so Ctrl+Z still goes back to it.
+  - If a Body is invisible after 0.24.0: Ctrl+Z, or select the mesh again, press Resume and apply again.
+- **Fixed: the tool windows reset when you maximize a view.** The Ear Shaper, Tail Shaper and Polygon Hider ended their session whenever Unity hid the window, which it does to docked windows when another view is maximized. The session now only ends when you close the window, scripts reload or you enter Play mode. While the window is hidden, the Scene view preview and handles keep working.
+- **Fixed: tool windows cut off on the right.** The content now always fits the window's width, and the Polygon Hider's material buttons wrap onto more rows.
+- **Polygon Hider: Hide no longer leaves dots.** Hidden pieces were shrunk to a point, and outline shaders still drew a small dot there. The blend shape now also flattens their normals, so nothing is left.
+- **Polygon Hider: Resize** (for example hair strands). There are now two selections: **Remove / hide** (red) and **Resize** (blue). Blue pieces get **Size**, **Length** and **Width** sliders with a live preview. Each piece scales from its root: where it joins the rest of the mesh, or, for a loose piece like a hair strand stuck into the head, its end nearest the rest of the mesh. Both selections are applied together, and Resume brings both back.
+- **Tail Shaper:**
+  - **Select tail from bones** now also takes the rest of any mesh piece that is at least half selected, such as the root of a tail pushed into the body (weighted mostly to the hips). There is also a **Complete half-selected mesh pieces** button.
+  - Only separate pieces count as fluff by default (**Also take bumps on the tail as fluff** turns the old detection back on).
+  - A tail that is its own piece becomes a whole ball, sunk into the body, with **Depth**, **Narrower at the body**, **Sink into the body** and **Move down** sliders.
+  - The fluff tufts get even sizes and flow down over the ball. **Hide the fluff** removes them (baked) or shrinks them away (blend shape).
+
 ## 0.24.0
 
 - **Tail Shaper makes a smooth, round bunny tail.** The old version squeezed the tail along its centre line, which crinkled and folded it. Now the whole tail surface is spread evenly over a smooth ball: every point keeps its side of the tail and its place from root to tip, spaced by area so polygons don't bunch up, overlap or fold, then the surface is relaxed. The ball's root ring sits exactly on the tail's root, so it joins the body cleanly.

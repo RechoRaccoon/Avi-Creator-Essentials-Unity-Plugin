@@ -38,12 +38,15 @@ namespace AviCreatorEssentials
 
         const string Folder = APUtil.DataRoot + "/Generated/PolygonHider";
         static readonly Color SelColor = new Color(1f, 0.2f, 0.25f, 1f);
+        static readonly Color ResizeColor = new Color(0.25f, 0.55f, 1f, 1f);
 
         class PT
         {
             public MeshTarget m;
             public PolygonHiderTargetData loaded;
-            public bool[] sel;   // per triangle
+            public bool[] cut;      // per triangle: removed or hidden
+            public bool[] resize;   // per triangle: resized with the sliders
+            public bool[] sel;      // the one of the two being selected into right now
         }
 
         // setup
@@ -75,6 +78,8 @@ namespace AviCreatorEssentials
         bool m_PreviewHidden;
 
         OutAction m_Action = OutAction.HideBlendShape;
+        int m_SelSet;                          // 0 = selecting what to remove / hide, 1 = what to resize
+        float m_ResizeSize = 1f, m_ResizeLength = 1f, m_ResizeWidth = 1f;
         string m_ShapeName = "HiddenParts";
         bool m_DefaultOn = true;
 
@@ -85,23 +90,39 @@ namespace AviCreatorEssentials
 
         // ───────────────────────── lifecycle ─────────────────────────
 
+        // The session lives as long as the window: Unity hides (disables) docked windows when you maximize another view
+        // and shows them again after, so only closing the window, a script reload or Play mode ends it.
         void OnEnable()
         {
+            Unsubscribe();
             SceneView.duringSceneGui += OnSceneGUI;
             EditorSceneManager.sceneSaving += OnSceneSaving;
             EditorSceneManager.sceneSaved += OnSceneSaved;
             EditorApplication.playModeStateChanged += OnPlayMode;
             Undo.undoRedoPerformed += OnUndoRedo;
+            AssemblyReloadEvents.beforeAssemblyReload += OnBeforeReload;
             RefreshResume();
         }
 
-        void OnDisable()
+        void Unsubscribe()
         {
             SceneView.duringSceneGui -= OnSceneGUI;
             EditorSceneManager.sceneSaving -= OnSceneSaving;
             EditorSceneManager.sceneSaved -= OnSceneSaved;
             EditorApplication.playModeStateChanged -= OnPlayMode;
             Undo.undoRedoPerformed -= OnUndoRedo;
+            AssemblyReloadEvents.beforeAssemblyReload -= OnBeforeReload;
+        }
+
+        void OnBeforeReload()
+        {
+            // the session can't survive a script reload, so put the avatar back first
+            if (m_Active) EndSession(true);
+        }
+
+        void OnDestroy()
+        {
+            Unsubscribe();
             if (m_Active) EndSession(true);
             if (m_OverlayMat != null) DestroyImmediate(m_OverlayMat);
             if (m_HoverMesh != null) DestroyImmediate(m_HoverMesh);
@@ -189,7 +210,9 @@ namespace AviCreatorEssentials
                 string err; Mesh unr;
                 var mt = MeshTarget.Build(r, cur, src, out err, out unr);
                 if (mt == null) { m_Status = err; m_UnreadableMesh = unr; return; }
-                list.Add(new PT { m = mt, loaded = td, sel = new bool[mt.TriCount] });
+                var pt = new PT { m = mt, loaded = td, cut = new bool[mt.TriCount], resize = new bool[mt.TriCount] };
+                pt.sel = pt.cut;
+                list.Add(pt);
             }
             if (list.Count == 0) { m_Status = "Add at least one mesh first (select it in the Hierarchy, then press Add selected)."; return; }
             m_Sess.Clear();
@@ -206,8 +229,11 @@ namespace AviCreatorEssentials
                 foreach (var t in m_Sess)
                 {
                     if (t.loaded == null || t.loaded.selectedTris == null) continue;
-                    foreach (int ti in t.loaded.selectedTris) if (ti >= 0 && ti < t.sel.Length) t.sel[ti] = true;
+                    foreach (int ti in t.loaded.selectedTris) if (ti >= 0 && ti < t.cut.Length) t.cut[ti] = true;
+                    if (t.loaded.resizedTris != null)
+                        foreach (int ti in t.loaded.resizedTris) if (ti >= 0 && ti < t.resize.Length) t.resize[ti] = true;
                 }
+                m_ResizeSize = found.resizeSize; m_ResizeLength = found.resizeLength; m_ResizeWidth = found.resizeWidth;
                 resumed = true;
             }
             m_Undo.Clear();
@@ -225,6 +251,7 @@ namespace AviCreatorEssentials
             }
             m_Active = true;
             m_PreviewHidden = false;
+            SetSelSet(0);
             m_OverlayDirty = true;
             UpdatePreview();
             m_Status = resumed ? "Picked up where you left off. Change the selection and apply again." : null;
@@ -253,6 +280,132 @@ namespace AviCreatorEssentials
             SceneView.RepaintAll();
         }
 
+        void SetSelSet(int k)
+        {
+            m_SelSet = Mathf.Clamp(k, 0, 1);
+            foreach (var t in m_Sess) t.sel = m_SelSet == 0 ? t.cut : t.resize;
+            m_OverlayDirty = true;
+        }
+
+        /// <summary>
+        /// The mesh's positions, normals and tangents with every piece of the resize selection scaled from its root: Length along
+        /// the piece (from its root to its farthest point), Width across it, Size both. The root is where the piece is joined to
+        /// the rest of the mesh, or, for a loose piece (like a hair strand stuck into the head), its end nearest the rest of the mesh.
+        /// Points the piece shares with the rest of the mesh stay where they are, so nothing tears.
+        /// </summary>
+        void ResizeInto(PT t, Vector3[] pos, Vector3[] nrm, Vector4[] tan)
+        {
+            var m = t.m;
+            Array.Copy(m.posOrig, pos, m.n);
+            Array.Copy(m.nrmOrig, nrm, m.n);
+            if (tan != null && m.HasTan) Array.Copy(m.tanOrig, tan, m.n);
+            bool any = false;
+            foreach (bool b in t.resize) if (b) { any = true; break; }
+            if (!any) return;
+            float S = m_ResizeSize, L = m_ResizeLength, W = m_ResizeWidth;
+            if (Mathf.Abs(S - 1f) < 1e-4f && Mathf.Abs(L - 1f) < 1e-4f && Mathf.Abs(W - 1f) < 1e-4f) return;
+            int gc = m.groupCount;
+            var gIn = new bool[gc]; var gOut = new bool[gc];
+            var adj = new List<int>[gc];
+            for (int ti = 0; ti < m.TriCount; ti++)
+            {
+                int a = m.group[m.tris[ti * 3]], b = m.group[m.tris[ti * 3 + 1]], c = m.group[m.tris[ti * 3 + 2]];
+                if (t.resize[ti]) { gIn[a] = gIn[b] = gIn[c] = true; AddAdj(adj, a, b); AddAdj(adj, b, c); AddAdj(adj, c, a); }
+                else gOut[a] = gOut[b] = gOut[c] = true;
+            }
+            var piece = new int[gc];
+            for (int g = 0; g < gc; g++) piece[g] = -1;
+            var q = new Queue<int>();
+            var members = new List<int>();
+            int id = 0;
+            for (int g0 = 0; g0 < gc; g0++)
+            {
+                if (!gIn[g0] || piece[g0] >= 0) continue;
+                members.Clear();
+                piece[g0] = id; q.Enqueue(g0);
+                while (q.Count > 0)
+                {
+                    int g = q.Dequeue();
+                    members.Add(g);
+                    if (adj[g] == null) continue;
+                    foreach (int nb in adj[g]) if (piece[nb] < 0) { piece[nb] = id; q.Enqueue(nb); }
+                }
+
+                // the root
+                Vector3 root = Vector3.zero; int rc = 0;
+                foreach (int g in members) if (gOut[g]) { root += m.gOrigWorld[g]; rc++; }
+                if (rc > 0) root /= rc;
+                else
+                {
+                    Vector3 mn = m.gOrigWorld[members[0]], mx = mn, mean = Vector3.zero;
+                    foreach (int g in members)
+                    {
+                        Vector3 p = m.gOrigWorld[g]; mean += p;
+                        mn = new Vector3(Mathf.Min(mn.x, p.x), Mathf.Min(mn.y, p.y), Mathf.Min(mn.z, p.z));
+                        mx = new Vector3(Mathf.Max(mx.x, p.x), Mathf.Max(mx.y, p.y), Mathf.Max(mx.z, p.z));
+                    }
+                    mean /= members.Count;
+                    float margin = (mx - mn).magnitude * 0.5f + 0.02f;
+                    var cand = new List<Vector3>();
+                    for (int g = 0; g < gc; g++)
+                    {
+                        if (piece[g] == id || (gIn[g] && !gOut[g])) continue;   // only the rest of the mesh, not other pieces being resized
+                        Vector3 p = m.gOrigWorld[g];
+                        if (p.x < mn.x - margin || p.y < mn.y - margin || p.z < mn.z - margin || p.x > mx.x + margin || p.y > mx.y + margin || p.z > mx.z + margin) continue;
+                        cand.Add(p);
+                    }
+                    if (cand.Count == 0) root = mean;
+                    else
+                    {
+                        var near = new List<KeyValuePair<float, int>>();
+                        foreach (int g in members)
+                        {
+                            float best = float.MaxValue;
+                            Vector3 p = m.gOrigWorld[g];
+                            foreach (var c in cand) { float d = (c - p).sqrMagnitude; if (d < best) best = d; }
+                            near.Add(new KeyValuePair<float, int>(best, g));
+                        }
+                        near.Sort((x, y) => x.Key.CompareTo(y.Key));
+                        int k = Mathf.Max(1, near.Count / 6);
+                        for (int j = 0; j < k; j++) root += m.gOrigWorld[near[j].Value];
+                        root /= k;
+                    }
+                }
+                Vector3 far = root; float fd = 0f;
+                foreach (int g in members) { float d = (m.gOrigWorld[g] - root).sqrMagnitude; if (d > fd) { fd = d; far = m.gOrigWorld[g]; } }
+                id++;
+                if (fd < 1e-10f) continue;
+                Vector3 axis = (far - root).normalized;
+
+                foreach (int g in members)
+                {
+                    if (gOut[g]) continue;
+                    for (int kk = m.gVertStart[g]; kk < m.gVertStart[g + 1]; kk++)
+                    {
+                        int v = m.gVerts[kk];
+                        if (!m.skinOk[v]) continue;
+                        Vector3 w0 = m.skin[v].MultiplyPoint3x4(m.posOrig[v]);
+                        Vector3 d = w0 - root;
+                        float along = Vector3.Dot(d, axis);
+                        Vector3 perp = d - axis * along;
+                        pos[v] = m.skinInv[v].MultiplyPoint3x4(root + (axis * (along * L) + perp * W) * S);
+                        Vector3 nw = m.skin[v].MultiplyVector(m.nrmOrig[v]);
+                        float na = Vector3.Dot(nw, axis);
+                        Vector3 n2 = axis * (na / L) + (nw - axis * na) / W;
+                        nrm[v] = m.skinInv[v].MultiplyVector(n2).normalized;
+                        if (tan != null && m.HasTan)
+                        {
+                            Vector4 tv = m.tanOrig[v];
+                            Vector3 tw = m.skin[v].MultiplyVector(new Vector3(tv.x, tv.y, tv.z));
+                            float ta = Vector3.Dot(tw, axis);
+                            Vector3 t2 = m.skinInv[v].MultiplyVector(axis * (ta * L) + (tw - axis * ta) * W).normalized;
+                            tan[v] = new Vector4(t2.x, t2.y, t2.z, tv.w);
+                        }
+                    }
+                }
+            }
+        }
+
         /// <summary>Shows the mesh with the selected polygons taken out when "Preview without the selection" is on.</summary>
         void UpdatePreview()
         {
@@ -264,11 +417,18 @@ namespace AviCreatorEssentials
                 for (int s = 0; s < m.subCount; s++) subs[s] = new List<int>();
                 for (int ti = 0; ti < m.TriCount; ti++)
                 {
-                    if (m_PreviewHidden && t.sel[ti]) continue;
+                    if (m_PreviewHidden && t.cut[ti]) continue;
                     var l = subs[m.triSub[ti]];
                     l.Add(m.tris[ti * 3]); l.Add(m.tris[ti * 3 + 1]); l.Add(m.tris[ti * 3 + 2]);
                 }
                 for (int s = 0; s < m.subCount; s++) m.preview.SetTriangles(subs[s], s, false);
+                var pos = new Vector3[m.n]; var nrm = new Vector3[m.n]; Vector4[] tan = m.HasTan ? new Vector4[m.n] : null;
+                ResizeInto(t, pos, nrm, tan);
+                m.preview.vertices = pos;
+                m.preview.normals = nrm;
+                if (tan != null) m.preview.tangents = tan;
+                m.preview.RecalculateBounds();
+                MeshTarget.RefreshWorld(m, pos);
             }
             m_OverlayDirty = true;
             SceneView.RepaintAll();
@@ -278,8 +438,8 @@ namespace AviCreatorEssentials
 
         bool[][] TakeSnap()
         {
-            var s = new bool[m_Sess.Count][];
-            for (int i = 0; i < m_Sess.Count; i++) s[i] = (bool[])m_Sess[i].sel.Clone();
+            var s = new bool[m_Sess.Count * 2][];
+            for (int i = 0; i < m_Sess.Count; i++) { s[i * 2] = (bool[])m_Sess[i].cut.Clone(); s[i * 2 + 1] = (bool[])m_Sess[i].resize.Clone(); }
             return s;
         }
 
@@ -310,7 +470,8 @@ namespace AviCreatorEssentials
                     var s = from[from.Count - 1];
                     from.RemoveAt(from.Count - 1);
                     to.Add(TakeSnap());
-                    for (int i = 0; i < m_Sess.Count && i < s.Length; i++) m_Sess[i].sel = s[i];
+                    for (int i = 0; i < m_Sess.Count && i * 2 + 1 < s.Length; i++) { m_Sess[i].cut = s[i * 2]; m_Sess[i].resize = s[i * 2 + 1]; }
+                    SetSelSet(m_SelSet);
                 }
                 m_Rev += undo ? -1 : 1;
             }
@@ -378,7 +539,7 @@ namespace AviCreatorEssentials
                 for (int ti = 0; ti < m.TriCount; ti++)
                 {
                     if (t.sel[ti] != m_StrokeRemove) continue;
-                    if (m_PreviewHidden && t.sel[ti]) continue;
+                    if (m_PreviewHidden && t.cut[ti]) continue;
                     bool hit = false;
                     foreach (var cc in centers)
                     {
@@ -422,7 +583,7 @@ namespace AviCreatorEssentials
             MeshTarget ht; int tri;
             Func<MeshTarget, int, bool> skip = null;
             if (m_PreviewHidden)
-                skip = (mt, ti) => { foreach (var t in m_Sess) if (t.m == mt) return t.sel[ti]; return false; };
+                skip = (mt, ti) => { foreach (var t in m_Sess) if (t.m == mt) return t.cut[ti]; return false; };
             m_HasHover = MeshTarget.Raycast(m_Meshes, ray, out m_Hover, out m_HoverN, out ht, out tri, skip);
             m_HoverT = null;
             if (m_HasHover) foreach (var t in m_Sess) if (t.m == ht) { m_HoverT = t; break; }
@@ -456,12 +617,15 @@ namespace AviCreatorEssentials
                 var m = t.m;
                 var verts = new List<Vector3>();
                 var cols = new List<Color>();
-                if (!m_PreviewHidden)
+                for (int set = 0; set < 2; set++)
                 {
-                    Color col = new Color(SelColor.r, SelColor.g, SelColor.b, 0.55f);
+                    bool[] arr = set == 0 ? t.cut : t.resize;
+                    if (set == 0 && m_PreviewHidden) continue;
+                    Color bc = set == 0 ? SelColor : ResizeColor;
+                    Color col = new Color(bc.r, bc.g, bc.b, set == m_SelSet ? 0.55f : 0.3f);
                     for (int ti = 0; ti < m.TriCount; ti++)
                     {
-                        if (!t.sel[ti]) continue;
+                        if (!arr[ti]) continue;
                         for (int k = 0; k < 3; k++)
                         {
                             int v = m.tris[ti * 3 + k];
@@ -497,7 +661,7 @@ namespace AviCreatorEssentials
             for (int ti = 0; ti < m.TriCount; ti++)
             {
                 if (arr[m.tris[ti * 3]] != m_HoverIsland) continue;
-                if (m_PreviewHidden && t.sel[ti]) continue;
+                if (m_PreviewHidden && t.cut[ti]) continue;
                 for (int k = 0; k < 3; k++)
                 {
                     int v = m.tris[ti * 3 + k];
@@ -616,7 +780,7 @@ namespace AviCreatorEssentials
         }
 
         /// <summary>The mesh without the selected polygons, and without the vertices only they used. Every material slot is kept.</summary>
-        static Mesh BuildRemoved(PT t)
+        static Mesh BuildRemoved(PT t, Mesh src)
         {
             var m = t.m;
             var newIdx = new int[m.n];
@@ -626,7 +790,7 @@ namespace AviCreatorEssentials
             for (int s = 0; s < m.subCount; s++) subs[s] = new List<int>();
             for (int ti = 0; ti < m.TriCount; ti++)
             {
-                if (t.sel[ti]) continue;
+                if (t.cut[ti]) continue;
                 var l = subs[m.triSub[ti]];
                 for (int k = 0; k < 3; k++)
                 {
@@ -635,14 +799,14 @@ namespace AviCreatorEssentials
                     l.Add(newIdx[v]);
                 }
             }
-            return MeshRebuild.Build(m.orig, map.ToArray(), subs);
+            return MeshRebuild.Build(src, map.ToArray(), subs);
         }
 
         /// <summary>
         /// The whole mesh, with the selected polygons given vertices of their own (where they touched the rest), plus a blend
         /// shape that shrinks every selected piece down to a point. At 100 the pieces are gone, at 0 they are back.
         /// </summary>
-        static Mesh BuildHidden(PT t, string shapeName)
+        static Mesh BuildHidden(PT t, string shapeName, Mesh src, Vector3[] pos, Vector3[] nrm, Vector4[] tan)
         {
             var m = t.m;
             int n = m.n;
@@ -652,7 +816,7 @@ namespace AviCreatorEssentials
                 for (int k = 0; k < 3; k++)
                 {
                     int v = m.tris[ti * 3 + k];
-                    if (t.sel[ti]) usedSel[v] = true; else usedUn[v] = true;
+                    if (t.cut[ti]) usedSel[v] = true; else usedUn[v] = true;
                 }
             var map = new List<int>(n);
             for (int i = 0; i < n; i++) map.Add(i);
@@ -670,10 +834,10 @@ namespace AviCreatorEssentials
                 for (int k = 0; k < 3; k++)
                 {
                     int v = m.tris[ti * 3 + k];
-                    l.Add(t.sel[ti] ? dup[v] : v);
+                    l.Add(t.cut[ti] ? dup[v] : v);
                 }
             }
-            var mesh = MeshRebuild.Build(m.orig, map.ToArray(), subs);
+            var mesh = MeshRebuild.Build(src, map.ToArray(), subs);
 
             // connected pieces of the selection (welded, so seams don't split a piece), and the middle of each
             int gc = m.groupCount;
@@ -681,11 +845,11 @@ namespace AviCreatorEssentials
             for (int g = 0; g < gc; g++) comp[g] = -1;
             var gsel = new bool[gc];
             for (int ti = 0; ti < m.TriCount; ti++)
-                if (t.sel[ti]) for (int k = 0; k < 3; k++) gsel[m.group[m.tris[ti * 3 + k]]] = true;
+                if (t.cut[ti]) for (int k = 0; k < 3; k++) gsel[m.group[m.tris[ti * 3 + k]]] = true;
             var selAdj = new List<int>[gc];
             for (int ti = 0; ti < m.TriCount; ti++)
             {
-                if (!t.sel[ti]) continue;
+                if (!t.cut[ti]) continue;
                 int a = m.group[m.tris[ti * 3]], b = m.group[m.tris[ti * 3 + 1]], c = m.group[m.tris[ti * 3 + 2]];
                 AddAdj(selAdj, a, b); AddAdj(selAdj, b, c); AddAdj(selAdj, c, a);
             }
@@ -700,7 +864,7 @@ namespace AviCreatorEssentials
                 while (q.Count > 0)
                 {
                     int g = q.Dequeue();
-                    sum += m.posOrig[m.groupRep[g]]; cnt++;
+                    sum += pos[m.groupRep[g]]; cnt++;
                     if (selAdj[g] == null) continue;
                     foreach (int nb in selAdj[g]) if (comp[nb] < 0) { comp[nb] = id; q.Enqueue(nb); }
                 }
@@ -715,7 +879,11 @@ namespace AviCreatorEssentials
                 int target = dup[i];
                 int c = comp[m.group[i]];
                 if (c < 0) continue;
-                dv[target] = centers[c] - m.posOrig[i];
+                dv[target] = centers[c] - pos[i];
+                // also flatten the normals (and tangents) to nothing: outline shaders push every vertex out along its
+                // normal, which would otherwise leave a small dot of outline where each piece was shrunk to
+                dn[target] = -nrm[i];
+                if (tan != null) dt[target] = -new Vector3(tan[i].x, tan[i].y, tan[i].z);
             }
             mesh.AddBlendShapeFrame(UniqueShapeName(mesh, shapeName), 100f, dv, dn, dt);
             return mesh;
@@ -744,16 +912,17 @@ namespace AviCreatorEssentials
             string shape = string.IsNullOrWhiteSpace(m_ShapeName) ? "HiddenParts" : m_ShapeName.Trim();
             var settings = m_Loaded != null ? m_Loaded : CreateInstance<PolygonHiderSettings>();
             var newTargets = new List<PolygonHiderTargetData>();
-            int count = 0, removedTris = 0;
+            int count = 0, removedTris = 0, resizedTris = 0;
             bool fellBack = false;
             foreach (var t in m_Sess)
             {
                 var m = t.m;
-                int nsel = 0;
-                foreach (bool b in t.sel) if (b) nsel++;
+                int nsel = 0, nres = 0;
+                foreach (bool b in t.cut) if (b) nsel++;
+                foreach (bool b in t.resize) if (b) nres++;
                 m.SetMesh(m.restore);
                 m.RestoreWeights();
-                if (nsel == 0)
+                if (nsel == 0 && nres == 0)
                 {
                     if (m.restore != m.orig)
                     {
@@ -765,24 +934,31 @@ namespace AviCreatorEssentials
                     }
                     continue;
                 }
-                bool hide = m_Action == OutAction.HideBlendShape && m.smr != null;
-                if (m_Action == OutAction.HideBlendShape && m.smr == null) fellBack = true;
-                Mesh nm = hide ? BuildHidden(t, shape) : BuildRemoved(t);
-                nm.name = m.orig.name + (hide ? "_Hidden" : "_Trimmed");
+                // the resized pieces first, then the removing or hiding on top of that
+                var pos = new Vector3[m.n]; var nrm = new Vector3[m.n]; Vector4[] tan = m.HasTan ? new Vector4[m.n] : null;
+                ResizeInto(t, pos, nrm, tan);
+                Mesh src = m.orig, resized = null;
+                if (nres > 0)
+                {
+                    resized = Instantiate(m.orig);
+                    resized.vertices = pos;
+                    resized.normals = nrm;
+                    if (tan != null) resized.tangents = tan;
+                    resized.RecalculateBounds();
+                    src = resized;
+                }
+                bool hide = nsel > 0 && m_Action == OutAction.HideBlendShape && m.smr != null;
+                if (nsel > 0 && m_Action == OutAction.HideBlendShape && m.smr == null) fellBack = true;
+                Mesh nm;
+                if (nsel == 0) { nm = resized; resized = null; }
+                else nm = hide ? BuildHidden(t, shape, src, pos, nrm, tan) : BuildRemoved(t, src);
+                if (resized != null) DestroyImmediate(resized);
+                nm.name = m.orig.name + (nsel == 0 ? "_Resized" : (hide ? "_Hidden" : "_Trimmed"));
 
-                Mesh existing = t.loaded != null ? t.loaded.result : null;
-                if (existing != null)
-                {
-                    EditorUtility.CopySerialized(nm, existing);
-                    DestroyImmediate(nm);
-                    nm = existing;
-                    EditorUtility.SetDirty(nm);
-                }
-                else
-                {
-                    string path = AssetDatabase.GenerateUniqueAssetPath(Folder + "/" + APUtil.SafeFileName(nm.name) + ".asset");
-                    AssetDatabase.CreateAsset(nm, path);
-                }
+                // always a new mesh file: overwriting the earlier result in place leaves a skinned renderer that already uses it
+                // drawing stale data (or nothing, if the vertex count changed). The earlier file is kept so Ctrl+Z can go back to it.
+                string path = AssetDatabase.GenerateUniqueAssetPath(Folder + "/" + APUtil.SafeFileName(nm.name) + ".asset");
+                AssetDatabase.CreateAsset(nm, path);
 
                 Undo.RecordObject(m.renderer, "Remove or hide polygons");
                 if (m.filter != null && m.smr == null) Undo.RecordObject(m.filter, "Remove or hide polygons");
@@ -797,8 +973,11 @@ namespace AviCreatorEssentials
                 PrefabUtility.RecordPrefabInstancePropertyModifications(m.renderer);
 
                 var idxs = new List<int>();
-                for (int ti = 0; ti < t.sel.Length; ti++) if (t.sel[ti]) idxs.Add(ti);
-                newTargets.Add(new PolygonHiderTargetData { rendererName = m.renderer.name, original = m.orig, result = nm, selectedTris = idxs.ToArray() });
+                for (int ti = 0; ti < t.cut.Length; ti++) if (t.cut[ti]) idxs.Add(ti);
+                var ridx = new List<int>();
+                for (int ti = 0; ti < t.resize.Length; ti++) if (t.resize[ti]) ridx.Add(ti);
+                newTargets.Add(new PolygonHiderTargetData { rendererName = m.renderer.name, original = m.orig, result = nm, selectedTris = idxs.ToArray(), resizedTris = ridx.ToArray() });
+                resizedTris += nres;
                 count++;
                 removedTris += nsel;
             }
@@ -809,6 +988,7 @@ namespace AviCreatorEssentials
                 settings.action = (int)m_Action;
                 settings.shapeName = shape;
                 settings.defaultOn = m_DefaultOn;
+                settings.resizeSize = m_ResizeSize; settings.resizeLength = m_ResizeLength; settings.resizeWidth = m_ResizeWidth;
                 if (m_Loaded == null)
                 {
                     string sp = AssetDatabase.GenerateUniqueAssetPath(Folder + "/" + APUtil.SafeFileName(m_Root != null ? m_Root.name : "Avatar") + "_PolygonHiderSettings.asset");
@@ -822,7 +1002,8 @@ namespace AviCreatorEssentials
             if (count == 0) m_Status = "Nothing was selected, so no mesh was made. Your avatar uses its original mesh.";
             else
             {
-                m_Status = "Done. " + removedTris + " triangle" + (removedTris == 1 ? "" : "s") + (m_Action == OutAction.Remove ? " removed" : " hidden behind the blend shape \"" + shape + "\"") +
+                m_Status = "Done. " + (removedTris > 0 ? removedTris + " triangle" + (removedTris == 1 ? "" : "s") + (m_Action == OutAction.Remove ? " removed" : " hidden behind the blend shape \"" + shape + "\"") : "") +
+                           (resizedTris > 0 ? (removedTris > 0 ? ", " : "") + resizedTris + " triangle" + (resizedTris == 1 ? "" : "s") + " resized" : "") +
                            ". The new mesh is in " + Folder + " and the original was not touched. To change it later, select the mesh again and press Resume. Ctrl+Z undoes the swap.";
                 if (fellBack) m_Status += " A mesh without a Skinned Mesh Renderer can't have blend shapes, so its polygons were removed instead.";
             }
@@ -832,9 +1013,12 @@ namespace AviCreatorEssentials
 
         void OnGUI()
         {
-            m_Scroll = EditorGUILayout.BeginScrollView(m_Scroll);
+            // no sideways scrolling: everything is laid out at the window's width (long rows wrap or shrink instead)
+            m_Scroll = EditorGUILayout.BeginScrollView(m_Scroll, false, false, GUIStyle.none, GUI.skin.verticalScrollbar, GUIStyle.none);
+            EditorGUILayout.BeginVertical(GUILayout.Width(Mathf.Max(200f, position.width - 18f)));
             if (!m_Active) DrawSetup(); else DrawSession();
             if (!string.IsNullOrEmpty(m_Status)) EditorGUILayout.HelpBox(m_Status, MessageType.Info);
+            EditorGUILayout.EndVertical();
             EditorGUILayout.EndScrollView();
         }
 
@@ -883,7 +1067,19 @@ namespace AviCreatorEssentials
 
         void DrawSession()
         {
-            EditorGUILayout.HelpBox("Red is selected. Hover a piece and press L to add the whole connected piece (Shift+L removes), or click with the Linked tool (Ctrl+click removes). The Brush paints single polygons.", MessageType.None);
+            EditorGUILayout.LabelField("What you're selecting", EditorStyles.miniBoldLabel);
+            int ss = GUILayout.Toolbar(m_SelSet, new[] { "Remove / hide (red)", "Resize (blue)" }, GUILayout.Height(24), GUILayout.MinWidth(0));
+            if (ss != m_SelSet) { SetSelSet(ss); SceneView.RepaintAll(); }
+            EditorGUILayout.HelpBox("Hover a piece and press L to add the whole connected piece (Shift+L removes), or click with the Linked tool (Ctrl+click removes). The Brush paints single polygons. Red pieces are removed or hidden, blue pieces are resized with the sliders below; both happen when you apply.", MessageType.None);
+            if (m_SelSet == 1)
+            {
+                EditorGUI.BeginChangeCheck();
+                m_ResizeSize = EditorGUILayout.Slider(new GUIContent("Size", "Scales each blue piece from its root (where it joins the head or body)."), m_ResizeSize, 0.1f, 3f);
+                m_ResizeLength = EditorGUILayout.Slider(new GUIContent("Length", "Stretches each blue piece along itself, from its root to its tip."), m_ResizeLength, 0.1f, 3f);
+                m_ResizeWidth = EditorGUILayout.Slider(new GUIContent("Width", "Makes each blue piece wider or narrower (and thicker or thinner)."), m_ResizeWidth, 0.1f, 3f);
+                if (EditorGUI.EndChangeCheck()) UpdatePreview();
+                if (GUILayout.Button("Reset sizes")) { m_ResizeSize = m_ResizeLength = m_ResizeWidth = 1f; UpdatePreview(); }
+            }
             m_SelTool = (SelTool)GUILayout.Toolbar((int)m_SelTool, new[] { "Linked (L)", "Brush" }, GUILayout.Height(24));
             if (m_SelTool == SelTool.Linked)
             {
@@ -912,12 +1108,23 @@ namespace AviCreatorEssentials
             {
                 if (t.m.subCount <= 1) continue;
                 var mats = t.m.renderer.sharedMaterials;
+                EditorGUILayout.LabelField(t.m.renderer.name + " material:");
+                // the buttons wrap onto more rows when they don't fit the window
+                float avail = Mathf.Max(120f, position.width - 30f), used = 0f;
                 EditorGUILayout.BeginHorizontal();
-                EditorGUILayout.LabelField(t.m.renderer.name + " material:", GUILayout.Width(140));
                 for (int s = 0; s < t.m.subCount; s++)
                 {
                     string label = s < mats.Length && mats[s] != null ? mats[s].name : "Slot " + s;
-                    if (GUILayout.Button(new GUIContent(label, "Add every polygon that uses this material. Ctrl+click removes them."), EditorStyles.miniButton))
+                    var content = new GUIContent(label, "Add every polygon that uses this material. Ctrl+click removes them.");
+                    float bw = Mathf.Min(avail, EditorStyles.miniButton.CalcSize(content).x + 6f);
+                    if (used > 0f && used + bw > avail)
+                    {
+                        EditorGUILayout.EndHorizontal();
+                        EditorGUILayout.BeginHorizontal();
+                        used = 0f;
+                    }
+                    used += bw + 4f;
+                    if (GUILayout.Button(content, EditorStyles.miniButton, GUILayout.Width(bw)))
                     {
                         bool add = !(Event.current.control || Event.current.command);
                         PushUndo();
@@ -945,12 +1152,13 @@ namespace AviCreatorEssentials
 
             EditorGUILayout.Space(8);
             EditorGUILayout.LabelField("Finish", EditorStyles.boldLabel);
-            m_Action = (OutAction)GUILayout.Toolbar((int)m_Action, new[] { "Remove (delete)", "Hide (blend shape toggle)" }, GUILayout.Height(24));
+            EditorGUILayout.LabelField("Red pieces:", EditorStyles.miniBoldLabel);
+            m_Action = (OutAction)GUILayout.Toolbar((int)m_Action, new[] { "Remove (delete)", "Hide (blend shape)" }, GUILayout.Height(24), GUILayout.MinWidth(0));
             if (m_Action == OutAction.Remove)
                 EditorGUILayout.LabelField("The polygons are deleted from the new mesh, which also lowers its polygon count.", EditorStyles.wordWrappedMiniLabel);
             else
             {
-                EditorGUILayout.LabelField("The polygons stay in the mesh, and a blend shape shrinks each selected piece to a point. Set it to 100 to hide them, 0 to show them, so you can make an in-game toggle. The polygon count does not go down.", EditorStyles.wordWrappedMiniLabel);
+                EditorGUILayout.LabelField("The polygons stay in the mesh, and a blend shape shrinks each selected piece to nothing (outlines included). Set it to 100 to hide them, 0 to show them, so you can make an in-game toggle. The polygon count does not go down.", EditorStyles.wordWrappedMiniLabel);
                 m_ShapeName = EditorGUILayout.TextField("Blend shape name", m_ShapeName);
                 m_DefaultOn = EditorGUILayout.Toggle(new GUIContent("Hidden by default", "Sets the blend shape to 100 on the avatar."), m_DefaultOn);
             }

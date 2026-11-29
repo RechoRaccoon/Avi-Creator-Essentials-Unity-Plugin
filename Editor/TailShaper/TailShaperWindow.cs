@@ -75,10 +75,12 @@ namespace AviCreatorEssentials
             public Vector3[] c = new Vector3[M + 1], T = new Vector3[M + 1], N = new Vector3[M + 1], Bn = new Vector3[M + 1];
             public float[] r = new float[M + 1], slopeO = new float[M + 1];
             public float[] cdf = new float[H + 1];
-            // the ball (world space): root centre, axis, centre, far end, the root ring's frame, length and width radii
+            // the ball (world space): where it joins the body, axis, centre, far end, the root ring's frame,
+            // depth and width radii, size, narrowing towards the body
             public Vector3 B, A, C, pole, ringN, ringB;
-            public float a, b, cos0;
+            public float a, b, R, cos0, pinch;
             public bool ready;
+            public bool closed;     // the tail is its own closed piece (not joined to the body), so it becomes a whole ball
         }
 
         /// <summary>One connected piece of fluff.</summary>
@@ -92,6 +94,9 @@ namespace AviCreatorEssentials
             public Vector3 rhoA, rhat;
             public float sA, offA, FA, FMapped;
             public Vector2 xyA;
+            public Vector3 axis, flat;  // its own direction (root to far tip) and the normal of its flat side
+            public float len;           // root to far tip
+            public float angle;         // which way around the tail it sits
         }
 
         class Snap
@@ -150,24 +155,40 @@ namespace AviCreatorEssentials
 
         // ───────────────────────── lifecycle ─────────────────────────
 
+        // The session lives as long as the window: Unity hides (disables) docked windows when you maximize another view
+        // and shows them again after, so only closing the window, a script reload or Play mode ends it.
         void OnEnable()
         {
+            Unsubscribe();
             SceneView.duringSceneGui += OnSceneGUI;
             EditorSceneManager.sceneSaving += OnSceneSaving;
             EditorSceneManager.sceneSaved += OnSceneSaved;
             EditorApplication.playModeStateChanged += OnPlayMode;
             Undo.undoRedoPerformed += OnUndoRedo;
+            AssemblyReloadEvents.beforeAssemblyReload += OnBeforeReload;
             m_ShowColors = EditorPrefs.GetBool(ShowColorsPref, true);
             RefreshResume();
         }
 
-        void OnDisable()
+        void Unsubscribe()
         {
             SceneView.duringSceneGui -= OnSceneGUI;
             EditorSceneManager.sceneSaving -= OnSceneSaving;
             EditorSceneManager.sceneSaved -= OnSceneSaved;
             EditorApplication.playModeStateChanged -= OnPlayMode;
             Undo.undoRedoPerformed -= OnUndoRedo;
+            AssemblyReloadEvents.beforeAssemblyReload -= OnBeforeReload;
+        }
+
+        void OnBeforeReload()
+        {
+            // the session can't survive a script reload, so put the avatar back first
+            if (m_Active) EndSession(true);
+        }
+
+        void OnDestroy()
+        {
+            Unsubscribe();
             if (m_Active) EndSession(true);
             if (m_OverlayMat != null) DestroyImmediate(m_OverlayMat);
             if (m_HoverMesh != null) DestroyImmediate(m_HoverMesh);
@@ -295,17 +316,16 @@ namespace AviCreatorEssentials
             m_Proxy = CreateInstance<EarShaperUndoProxy>();
             m_Proxy.hideFlags = HideFlags.HideAndDontSave;
             m_Rev = 0;
-            m_P = new TailParams { version = 2 };
+            m_P = new TailParams { version = TailParams.CurrentVersion };
             m_ActivePart = 0;
             bool resumed = false;
             if (found != null && !m_StartOver && found.p != null)
             {
                 m_P = found.p.Clone();
-                if (m_P.version < 2)
+                if (m_P.version < TailParams.CurrentVersion)
                 {
-                    // saved by the older tail shaper: its roundness and neck meant something else
-                    m_P.round = 1f; m_P.smooth = 0.85f; m_P.neck = 0.06f; m_P.reduce = 1f; m_P.simplifyBones = true;
-                    m_P.version = 2;
+                    // saved by an older tail shaper, whose sliders meant something else: start from the new bunny tail
+                    m_P.ResetBunny();
                 }
                 m_Output = (OutputKind)Mathf.Clamp(found.output, 0, 1);
                 m_ShapeName = string.IsNullOrEmpty(found.shapeName) ? "BunnyTail" : found.shapeName;
@@ -492,6 +512,7 @@ namespace AviCreatorEssentials
             var f = FitTail();
             if (f == null) return;
             m_Fit = f;
+            f.closed = TailIsClosed();
             ComputeGroupData(f);
             ComputeRadii(f);
             ComputeFrames(f);
@@ -809,6 +830,46 @@ namespace AviCreatorEssentials
             sh.FMapped = sh.FA;
             float spreadAround = dirSum.magnitude / k;       // 1 = all root points on one side, near 0 = all the way round the tail
             sh.wrap = spreadAround < 0.55f || (umax - umin) > 0.3f;
+            sh.angle = Mathf.Atan2(sh.xyA.y, sh.xyA.x);
+
+            // the tuft's own shape: from its root to its farthest point, and the normal of its flat side
+            Vector3 far = A; float fd = -1f;
+            Vector3 mean = Vector3.zero;
+            foreach (int g in sh.groups)
+            {
+                Vector3 p = t.m.gOrigWorld[g];
+                mean += p;
+                float d = (p - A).sqrMagnitude;
+                if (d > fd) { fd = d; far = p; }
+            }
+            mean /= Mathf.Max(1, sh.groups.Count);
+            sh.len = Mathf.Sqrt(Mathf.Max(fd, 0f));
+            sh.axis = sh.len > 1e-6f ? (far - A) / sh.len : sh.rhat;
+            float cxx = 0f, cyy = 0f, czz = 0f, cxy = 0f, cxz = 0f, cyz = 0f;
+            foreach (int g in sh.groups)
+            {
+                Vector3 d = t.m.gOrigWorld[g] - mean;
+                cxx += d.x * d.x; cyy += d.y * d.y; czz += d.z * d.z;
+                cxy += d.x * d.y; cxz += d.x * d.z; cyz += d.y * d.z;
+            }
+            float tr = cxx + cyy + czz;
+            // smallest spread direction = largest of (trace - C), found by power iteration
+            Vector3 fn = Vector3.Cross(sh.axis, sh.rhat);
+            if (fn.sqrMagnitude < 1e-8f) fn = AnyPerp(sh.axis);
+            fn.Normalize();
+            for (int it = 0; it < 30; it++)
+            {
+                Vector3 v = new Vector3((tr - cxx) * fn.x - cxy * fn.y - cxz * fn.z,
+                                        -cxy * fn.x + (tr - cyy) * fn.y - cyz * fn.z,
+                                        -cxz * fn.x - cyz * fn.y + (tr - czz) * fn.z);
+                if (v.sqrMagnitude < 1e-20f) break;
+                fn = v.normalized;
+            }
+            fn -= sh.axis * Vector3.Dot(fn, sh.axis);
+            if (fn.sqrMagnitude < 1e-10f) fn = AnyPerp(sh.axis);
+            fn.Normalize();
+            if (Vector3.Dot(fn, sh.rhat) < 0f) fn = -fn;   // its flat side faces away from the tail
+            sh.flat = fn;
         }
 
         // ───────────────────────── surface coordinates ─────────────────────────
@@ -846,15 +907,22 @@ namespace AviCreatorEssentials
             Vector3 perp = rho - Tu * par;
             float q = perp.magnitude;
             float ru = Mathf.Lerp(f.r[i], f.r[i + 1], fr);
+            float r0 = f.r[0], rt = f.r[M];
+            // a closed tail starts at the middle of its root cap, so the cap becomes the back of the ball
+            float off = f.closed ? r0 * Mathf.PI * 0.5f : 0f;
             if (u >= 1f - 1e-4f && par > 0f)
             {
-                float rt = f.r[M];
-                sRaw = f.total + rt * Mathf.Atan2(par, Mathf.Max(q, 1e-7f));
+                sRaw = off + f.total + rt * Mathf.Atan2(par, Mathf.Max(q, 1e-7f));
                 res = Mathf.Sqrt(par * par + q * q) - rt;
+            }
+            else if (f.closed && u <= 1e-4f && par < 0f)
+            {
+                sRaw = r0 * Mathf.Atan2(q, -par);
+                res = Mathf.Sqrt(par * par + q * q) - r0;
             }
             else
             {
-                sRaw = Mathf.Max(0f, u * f.total);
+                sRaw = off + Mathf.Max(0f, u * f.total);
                 res = q - ru;
             }
             Vector3 Nu = Vector3.Lerp(f.N[i], f.N[i + 1], fr), Bu = Vector3.Lerp(f.Bn[i], f.Bn[i + 1], fr);
@@ -897,6 +965,18 @@ namespace AviCreatorEssentials
         }
 
         /// <summary>Surface coordinates for every selected group, plus the table that spreads the tail's points evenly over the ball.</summary>
+        /// <summary>True when no point of the tail touches the rest of the mesh: the tail is its own piece (usually pushed into the body).</summary>
+        bool TailIsClosed()
+        {
+            foreach (var t in m_Sess)
+                for (int g = 0; g < t.m.groupCount; g++)
+                {
+                    if (t.partOf[g] != 0) continue;
+                    foreach (int nb in t.m.nbr[g]) if (t.partOf[nb] < 0) return false;
+                }
+            return true;
+        }
+
         void ComputeSurface(Fit f)
         {
             float sMax = 1e-6f;
@@ -949,16 +1029,18 @@ namespace AviCreatorEssentials
 
         // ───────────────────────── deformation ─────────────────────────
 
-        /// <summary>Works out the ball for the current settings. Its root ring sits exactly on the tail's root, so it joins the body cleanly.</summary>
+        /// <summary>
+        /// Works out the ball for the current settings. A tail that is its own piece becomes a whole ball, partly sunk into the
+        /// body where the tail's root goes in. A tail joined to the body keeps its root ring exactly where it is, so it stays joined.
+        /// </summary>
         void PrepareBall(Fit f, TailParams P)
         {
             var rt = m_Root.transform;
             float Ls = Mathf.Max(P.length, 0.02f);
-            f.a = Mathf.Max(0.5f * f.total * Ls, 1e-4f);
-            float r0 = Mathf.Max(f.r[0], 1e-4f);
-            f.b = Mathf.Max(f.a * P.width, r0 * 1.05f);
-            float sin0 = Mathf.Min(r0 / f.b, 0.95f);
-            f.cos0 = -Mathf.Sqrt(1f - sin0 * sin0);
+            f.R = Mathf.Max(0.5f * f.total * Ls, 1e-4f);
+            f.a = Mathf.Max(f.R * Mathf.Max(P.depth, 0.2f), 1e-4f);
+            f.b = f.R * Mathf.Max(P.width, 0.2f);
+            f.pinch = Mathf.Clamp(P.pinch, 0f, 0.8f);
             Vector3 A0 = f.c[Mathf.Max(1, M / 8)] - f.c[0];
             A0 = A0.sqrMagnitude > 1e-12f ? A0.normalized : f.T[0];
             Vector3 up = rt.up;
@@ -972,13 +1054,52 @@ namespace AviCreatorEssentials
             if (nr.sqrMagnitude < 1e-10f) nr = AnyPerp(f.A);
             f.ringN = nr.normalized;
             f.ringB = Vector3.Cross(f.A, f.ringN);
-            f.B = f.c[0];
-            f.C = f.B - f.A * (f.a * f.cos0);
+            if (f.closed)
+            {
+                f.cos0 = -1f;
+                f.B = SkinPoint(f.c[0] - up * (P.dropCm * 0.01f), f.A);
+                f.C = f.B + f.A * (f.a * (1f - 2f * Mathf.Clamp01(P.sink)));
+            }
+            else
+            {
+                float r0 = Mathf.Max(f.r[0], 1e-4f);
+                f.pinch = 0f;
+                f.b = Mathf.Max(f.b, r0 * 1.05f);
+                float sin0 = Mathf.Min(r0 / f.b, 0.95f);
+                f.cos0 = -Mathf.Sqrt(1f - sin0 * sin0);
+                f.B = f.c[0];
+                f.C = f.B - f.A * (f.a * f.cos0);
+            }
             f.pole = f.C + f.A * f.a;
             f.ready = true;
         }
 
-        /// <summary>A point on the ball: F = 0 is the root ring and 1 the far end (by surface area, so even F means even spacing),
+        /// <summary>Where the body's skin is on the line out of the tail's root along the ball's direction (the tail's own root if there's nothing).</summary>
+        Vector3 SkinPoint(Vector3 root, Vector3 dir)
+        {
+            Vector3 o = root + dir * 1f;
+            float best = -1f;
+            foreach (var t in m_Sess)
+            {
+                var m = t.m;
+                for (int i = 0; i + 2 < m.tris.Length; i += 3)
+                {
+                    int a = m.tris[i], b = m.tris[i + 1], c = m.tris[i + 2];
+                    if (t.partOf[m.group[a]] >= 0 || t.partOf[m.group[b]] >= 0 || t.partOf[m.group[c]] >= 0) continue;
+                    float d;
+                    if (MeshTarget.RayTri(o, -dir, m.world[a], m.world[b], m.world[c], out d) && d <= 1.0001f && d > best) best = d;
+                }
+            }
+            return best > 0f ? o - dir * best : root;
+        }
+
+        /// <summary>How wide the ball is at a height along its axis (1 = full width): it narrows towards the body.</summary>
+        static float PinchAt(Fit f, float cphi)
+        {
+            return 1f - f.pinch * S(-cphi / 0.9f);
+        }
+
+        /// <summary>A point on the ball: F = 0 is the root (ring or back), 1 the far end (by surface area, so even F means even spacing),
         /// xy is the direction around the tail. Also gives the surface normal and the direction towards the far end.</summary>
         static void BallPoint(Fit f, float F, Vector2 xy, out Vector3 sp, out Vector3 nE, out Vector3 tN)
         {
@@ -986,9 +1107,10 @@ namespace AviCreatorEssentials
             float sphi = Mathf.Sqrt(Mathf.Max(0f, 1f - cphi * cphi));
             Vector2 d2 = xy.sqrMagnitude > 1e-8f ? xy.normalized : new Vector2(1f, 0f);
             Vector3 dir = f.ringN * d2.x + f.ringB * d2.y;
-            sp = f.C + f.A * (f.a * cphi) + dir * (f.b * sphi);
-            nE = (f.A * (cphi / f.a) + dir * (sphi / f.b)).normalized;
-            Vector3 tg = f.A * (f.a * sphi) - dir * (f.b * cphi);
+            float bw = f.b * PinchAt(f, cphi);
+            sp = f.C + f.A * (f.a * cphi) + dir * (bw * sphi);
+            nE = (f.A * (cphi / f.a) + dir * (sphi / bw)).normalized;
+            Vector3 tg = f.A * (f.a * sphi) - dir * (bw * cphi);
             tg -= nE * Vector3.Dot(tg, nE);
             tN = tg.sqrMagnitude > 1e-12f ? tg.normalized : AnyPerp(nE);
         }
@@ -998,8 +1120,16 @@ namespace AviCreatorEssentials
             Vector3 rel = p - f.C;
             float ax = Vector3.Dot(rel, f.A);
             Vector3 pe = rel - f.A * ax;
-            float k = Mathf.Sqrt((ax / f.a) * (ax / f.a) + pe.sqrMagnitude / (f.b * f.b));
-            return k > 1e-8f ? f.C + rel / k : p;
+            float pm = pe.magnitude;
+            for (int it = 0; it < 3; it++)
+            {
+                float bw = f.b * PinchAt(f, Mathf.Clamp(ax / f.a, -1f, 1f));
+                float k = Mathf.Sqrt((ax / f.a) * (ax / f.a) + (pm / bw) * (pm / bw));
+                if (k < 1e-8f) return p;
+                ax /= k; pm /= k;
+            }
+            Vector3 dir = pe.sqrMagnitude > 1e-16f ? pe.normalized : AnyPerp(f.A);
+            return f.C + f.A * ax + dir * pm;
         }
 
         static Vector3 BallNormal(Fit f, Vector3 p)
@@ -1007,7 +1137,8 @@ namespace AviCreatorEssentials
             Vector3 rel = p - f.C;
             float ax = Vector3.Dot(rel, f.A);
             Vector3 pe = rel - f.A * ax;
-            Vector3 n = f.A * (ax / (f.a * f.a)) + pe / (f.b * f.b);
+            float bw = f.b * PinchAt(f, Mathf.Clamp(ax / f.a, -1f, 1f));
+            Vector3 n = f.A * (ax / (f.a * f.a)) + pe / (bw * bw);
             return n.sqrMagnitude > 1e-16f ? n.normalized : f.A;
         }
 
@@ -1032,11 +1163,6 @@ namespace AviCreatorEssentials
             return Q;
         }
 
-        float FluffSize()
-        {
-            return m_P.fluffSize * (m_P.fluffAuto ? Mathf.Pow(Mathf.Clamp(m_P.length, 0.15f, 1f), 0.5f) : 1f);
-        }
-
         bool ReduceActive { get { return m_Output == OutputKind.Bake && m_P.reduce < 0.995f; } }
 
         /// <summary>Rebuilds the shown mesh: the original, with the tail and its fluff reshaped for the current settings.
@@ -1047,7 +1173,6 @@ namespace AviCreatorEssentials
             bool show = (forceShow || m_Mode != Mode.Select) && m_Fit != null;
             Fit f = m_Fit;
             if (show) PrepareBall(f, m_P);
-            float size = FluffSize();
             float lift = m_P.fluffLiftCm * 0.01f;
 
             foreach (var t in m_Sess)
@@ -1092,7 +1217,7 @@ namespace AviCreatorEssentials
                             {
                                 if (t.partOf[g] != 0) continue;
                                 tmp[g] = t.gBall[g];
-                                float w = S(t.gs[g] / neck);
+                                float w = f.closed ? 1f : S(t.gs[g] / neck);
                                 if (w <= 0f) continue;
                                 Vector3 sum = Vector3.zero; int cnt = 0;
                                 foreach (int nb in m.nbr[g]) if (t.partOf[nb] == 0) { sum += t.gBall[nb]; cnt++; }
@@ -1108,7 +1233,7 @@ namespace AviCreatorEssentials
                         if (t.partOf[g] != 0) continue;
                         Vector3 p = t.gBall[g];
                         if (detail > 0f) p += BallNormal(f, p) * (t.gres[g] * detail);
-                        float w = S(t.gs[g] / neck) * round;
+                        float w = (f.closed ? 1f : S(t.gs[g] / neck)) * round;
                         t.gBall[g] = Vector3.Lerp(m.gOrigWorld[g], p, w);
                     }
                 }
@@ -1131,74 +1256,50 @@ namespace AviCreatorEssentials
                     }
                 }
 
-                // where each tuft ends up on the ball: its own spot, or spread out evenly over it
-                var ordered = new List<Shard>();
-                foreach (var sh in m_Shards) if (!sh.wrap) ordered.Add(sh);
-                ordered.Sort((x, y) => x.FA.CompareTo(y.FA));
-                for (int i = 0; i < ordered.Count; i++)
+                // the fluff: every tuft gets about the same length and is set evenly around the lower part of the ball. Each one
+                // lies along the ball and flows down over it like fur (and a little back over its edge), its tip lifting off, so
+                // the tips spill past the ball's outline. Small differences in angle and length keep it from looking stamped.
+                var ordered = new List<Shard>(m_Shards);
+                ordered.Sort((x, y) => x.angle.CompareTo(y.angle));
+                int nSh = ordered.Count;
+                float arc = Mathf.Clamp(m_P.fluffArc, 0f, 360f) * Mathf.Deg2Rad;
+                Vector3 upW = m_Root.transform.up;
+                float Lbase = 1.05f * f.R * Mathf.Max(m_P.fluffSize, 0.01f);
+                for (int k = 0; k < nSh; k++)
                 {
-                    var sh = ordered[i];
-                    float target = ordered.Count > 1 ? Mathf.Lerp(0.3f, 0.97f, (float)i / (ordered.Count - 1)) : sh.FA;
-                    sh.FMapped = Mathf.Lerp(sh.FA, target, m_P.fluffSpread);
-                }
-
-                // the fluff
-                foreach (var sh in m_Shards)
-                {
+                    var sh = ordered[k];
                     var t = m_Sess[sh.target];
                     var m = t.m;
-                    if (!sh.wrap)
+                    float jit = (k * 0.618f) % 1f - 0.5f;
+                    float th = Mathf.PI + m_P.fluffTurnDeg * Mathf.Deg2Rad;
+                    if (arc >= 2f * Mathf.PI - 1e-3f) th += 2f * Mathf.PI * k / nSh;
+                    else if (nSh > 1) th += arc * (k - (nSh - 1) * 0.5f) / (nSh - 1);
+                    float Fk = Mathf.Clamp01(m_P.fluffRing + (nSh > 2 ? (k % 2 == 1 ? 0.07f : -0.07f) : 0f));
+                    sh.FMapped = Fk;
+                    Vector3 sp, nk, tk;
+                    BallPoint(f, Fk, new Vector2(Mathf.Cos(th), Mathf.Sin(th)), out sp, out nk, out tk);
+                    Vector3 down = -upW - nk * Vector3.Dot(-upW, nk);
+                    down = down.sqrMagnitude > 1e-10f ? down.normalized : Vector3.zero;
+                    Vector3 flow = -tk * m_P.fluffAway + down * m_P.fluffDroop;
+                    flow = flow.sqrMagnitude > 1e-10f ? flow.normalized : -tk;
+                    float al = (m_P.fluffStandOutDeg + 20f * jit) * Mathf.Deg2Rad;
+                    Vector3 tip = (flow * Mathf.Cos(al) + nk * Mathf.Sin(al)).normalized;
+                    Vector3 flat = nk - tip * Vector3.Dot(nk, tip);
+                    if (flat.sqrMagnitude < 1e-10f) flat = AnyPerp(tip);
+                    Quaternion Q = Quaternion.LookRotation(tip, flat) * Quaternion.Inverse(Quaternion.LookRotation(sh.axis, sh.flat));
+                    float Lt = Lbase * (1f + 0.25f * jit);
+                    float sc = Lt / Mathf.Max(sh.len, 1e-5f);
+                    Vector3 root = sp - nk * (0.12f * Lt) + nk * lift;
+                    foreach (int g in sh.groups)
                     {
-                        Vector3 sp, nE, tN, tO, nO;
-                        BallPoint(f, sh.FMapped, sh.xyA, out sp, out nE, out tN);
-                        OrigFrame(f, sh.uA, sh.rhat, out tO, out nO);
-                        Quaternion Q = FluffRot(tO, nO, tN, nE, m_P.fluffStandOutDeg);
-                        Vector3 Anew = sp + nE * (sh.offA * size + lift);
-                        float w = S(sh.sA / neck) * round;
-                        Anew = Vector3.Lerp(sh.A, Anew, w);
-                        Q = Quaternion.Slerp(Quaternion.identity, Q, w);
-                        float sz = Mathf.Lerp(1f, size, w);
-                        foreach (int g in sh.groups)
+                        t.gF[g] = Fk;
+                        for (int kk = m.gVertStart[g]; kk < m.gVertStart[g + 1]; kk++)
                         {
-                            t.gF[g] = sh.FMapped;
-                            for (int k = m.gVertStart[g]; k < m.gVertStart[g + 1]; k++)
-                            {
-                                int v = m.gVerts[k];
-                                if (!m.skinOk[v]) continue;
-                                Vector3 w0 = m.skin[v].MultiplyPoint3x4(m.posOrig[v]);
-                                Vector3 w1 = Anew + Q * ((w0 - sh.A) * sz);
-                                t.posWork[v] = m.skinInv[v].MultiplyPoint3x4(w1);
-                            }
-                        }
-                    }
-                    else
-                    {
-                        foreach (int g in sh.groups)
-                        {
-                            float u = t.gu[g];
-                            int i; float fr;
-                            SegOf(u, out i, out fr);
-                            Vector3 To = Vector3.Lerp(f.T[i], f.T[i + 1], fr).normalized;
-                            Vector3 rho0 = t.grho[g];
-                            Vector3 rperp = rho0 - To * Vector3.Dot(rho0, To);
-                            Vector3 rhat = rperp.sqrMagnitude > 1e-12f ? rperp.normalized : AnyPerp(To);
-                            Vector3 foot0 = Vector3.Lerp(f.c[i], f.c[i + 1], fr) + rhat * Mathf.Lerp(f.r[i], f.r[i + 1], fr);
-                            float F = CdfAt(f, t.gs[g]);
-                            t.gF[g] = F;
-                            Vector3 sp, nE, tN, tO, nO;
-                            BallPoint(f, F, t.gxy[g], out sp, out nE, out tN);
-                            OrigFrame(f, u, rhat, out tO, out nO);
-                            Quaternion Q = FluffRot(tO, nO, tN, nE, 0f);
-                            Vector3 anchor = sp + nE * lift;
-                            float w = S(t.gs[g] / neck) * round;
-                            for (int k = m.gVertStart[g]; k < m.gVertStart[g + 1]; k++)
-                            {
-                                int v = m.gVerts[k];
-                                if (!m.skinOk[v]) continue;
-                                Vector3 w0 = m.skin[v].MultiplyPoint3x4(m.posOrig[v]);
-                                Vector3 w1 = Vector3.Lerp(w0, anchor + Q * ((w0 - foot0) * size), w);
-                                t.posWork[v] = m.skinInv[v].MultiplyPoint3x4(w1);
-                            }
+                            int v = m.gVerts[kk];
+                            if (!m.skinOk[v]) continue;
+                            Vector3 w0 = m.skin[v].MultiplyPoint3x4(m.posOrig[v]);
+                            Vector3 w1 = m_P.fluffHide ? f.C : root + Q * ((w0 - sh.A) * sc);
+                            t.posWork[v] = m.skinInv[v].MultiplyPoint3x4(Vector3.Lerp(w0, w1, round));
                         }
                     }
                 }
@@ -1300,7 +1401,7 @@ namespace AviCreatorEssentials
         bool Mergeable(TT t, int g)
         {
             if (t.partOf[g] != 0) return false;
-            if (t.gs[g] < Mathf.Max(m_P.neck, 0.005f)) return false;
+            if (m_Fit != null && !m_Fit.closed && t.gs[g] < Mathf.Max(m_P.neck, 0.005f)) return false;
             foreach (int nb in t.m.nbr[g]) if (t.partOf[nb] != 0) return false;
             return true;
         }
@@ -1476,12 +1577,47 @@ namespace AviCreatorEssentials
                 m_OverlayDirty = true;
                 return;
             }
+            int added = CompletePieces(0);
             SplitFluff();
             m_OverlayDirty = true;
             int tufts = m_Shards.Count;
             m_Status = m_Fit == null
                 ? "Selected the tail from the bone weights, but couldn't fit a tail shape to it. Check the selection."
-                : "Tail selected from the bone weights, and " + tufts + " piece" + (tufts == 1 ? "" : "s") + " of fluff found. Check it in the Scene view (orange = tail, green = fluff) and fix anything with the brush or L.";
+                : "Tail selected from the bone weights" + (added > 0 ? " (plus " + added + " points of the same mesh pieces that are only lightly weighted, like the root inside the body)" : "") + ", and " + tufts + " piece" + (tufts == 1 ? "" : "s") + " of fluff found. Check it in the Scene view (orange = tail, green = fluff) and fix anything with the brush or L.";
+        }
+
+        /// <summary>
+        /// Every connected mesh piece that is already at least half selected (as anything) gets the rest of it added to the given
+        /// part. This catches the root of a tail that is pushed into the body and weighted mostly to the hips. Returns how many points were added.
+        /// </summary>
+        int CompletePieces(int part)
+        {
+            int added = 0;
+            foreach (var t in m_Sess)
+            {
+                int gc = t.m.groupCount;
+                var seen = new bool[gc];
+                var q = new Queue<int>();
+                var list = new List<int>();
+                for (int g0 = 0; g0 < gc; g0++)
+                {
+                    if (seen[g0] || t.partOf[g0] < 0) continue;
+                    list.Clear();
+                    seen[g0] = true; q.Enqueue(g0);
+                    int sel = 0;
+                    while (q.Count > 0)
+                    {
+                        int g = q.Dequeue();
+                        list.Add(g);
+                        if (t.partOf[g] >= 0) sel++;
+                        foreach (int nb in t.m.nbr[g]) if (!seen[nb]) { seen[nb] = true; q.Enqueue(nb); }
+                    }
+                    if (sel * 2 < list.Count) continue;
+                    foreach (int g in list) if (t.partOf[g] < 0) { t.partOf[g] = part; added++; }
+                }
+            }
+            m_OverlayDirty = true;
+            return added;
         }
 
         /// <summary>Of everything currently selected as tail: the biggest connected piece stays the tail, the other pieces become
@@ -1523,9 +1659,9 @@ namespace AviCreatorEssentials
                 foreach (int g in comps[i]) t.partOf[g] = 1;
             }
 
-            // pieces of the tail that stick well out of its tube are fluff too (tufts that are welded onto the tail)
+            // pieces of the tail that stick well out of its tube are fluff too (tufts that are welded onto the tail), if asked for
             RefitAll();
-            if (m_Fit != null)
+            if (m_Fit != null && m_P.fluffCarve)
             {
                 Fit f = m_Fit;
                 float k = Mathf.Max(1.1f, m_P.fluffDetect);
@@ -1932,34 +2068,24 @@ namespace AviCreatorEssentials
                 Bounds b = nm.bounds;
                 for (int v = 0; v < m.n; v++)
                     if ((t.posWork[v] - m.posOrig[v]).sqrMagnitude > 1e-14f) b.Encapsulate(t.posWork[v]);
-                if (reduce && !blend)
+                if ((reduce || m_P.fluffHide) && !blend)
                 {
                     int before = nm.triangles.Length / 3;
-                    Mesh red = ReduceMesh(nm, t);
+                    Mesh red = ReduceMesh(nm, t, m_P.fluffHide);
                     if (red != null)
                     {
                         red.name = nm.name;
                         DestroyImmediate(nm);
                         nm = red;
-                        notes.Add(m.renderer.name + ": the tail's polygons were reduced, " + before + " → " + (nm.triangles.Length / 3) + " triangles in the whole mesh.");
+                        notes.Add(m.renderer.name + (m_P.fluffHide ? ": the fluff was removed" + (reduce ? " and the tail's polygons reduced" : "") : ": the tail's polygons were reduced") + ", " + before + " → " + (nm.triangles.Length / 3) + " triangles in the whole mesh.");
                     }
                 }
                 nm.bounds = b;
 
-                // reopening: overwrite the earlier result in place so everything that points at it keeps working
-                Mesh existing = t.loaded != null ? t.loaded.result : null;
-                if (existing != null)
-                {
-                    EditorUtility.CopySerialized(nm, existing);
-                    DestroyImmediate(nm);
-                    nm = existing;
-                    EditorUtility.SetDirty(nm);
-                }
-                else
-                {
-                    string path = AssetDatabase.GenerateUniqueAssetPath(Folder + "/" + APUtil.SafeFileName(nm.name) + ".asset");
-                    AssetDatabase.CreateAsset(nm, path);
-                }
+                // always a new mesh file: overwriting the earlier result in place leaves a skinned renderer that already uses it
+                // drawing stale data (or nothing, if the vertex count changed). The earlier file is kept so Ctrl+Z can go back to it.
+                string path = AssetDatabase.GenerateUniqueAssetPath(Folder + "/" + APUtil.SafeFileName(nm.name) + ".asset");
+                AssetDatabase.CreateAsset(nm, path);
 
                 Undo.RecordObject(m.renderer, "Apply tail shape");
                 if (m.filter != null && m.smr == null) Undo.RecordObject(m.filter, "Apply tail shape");
@@ -2274,11 +2400,11 @@ namespace AviCreatorEssentials
         }
 
         /// <summary>Bakes the polygon reducer: drops the triangles that folded away when tail points were merged, and the vertices nothing uses any more.</summary>
-        static Mesh ReduceMesh(Mesh nm, TT t)
+        static Mesh ReduceMesh(Mesh nm, TT t, bool dropFluff)
         {
             var m = t.m;
             bool anyMerged = false;
-            for (int g = 0; g < m.groupCount; g++) if (t.rep[g] >= 0) { anyMerged = true; break; }
+            for (int g = 0; g < m.groupCount; g++) if (t.rep[g] >= 0 || (dropFluff && t.partOf[g] == 1)) { anyMerged = true; break; }
             if (!anyMerged || nm.vertexCount != m.n) return null;
             Func<int, int> R = v => { int g = m.group[v]; return t.rep[g] >= 0 ? t.rep[g] : g; };
             int sc = nm.subMeshCount;
@@ -2292,6 +2418,7 @@ namespace AviCreatorEssentials
                 for (int i = 0; i + 2 < tr.Length; i += 3)
                 {
                     int a = tr[i], b = tr[i + 1], c = tr[i + 2];
+                    if (dropFluff && (t.partOf[m.group[a]] == 1 || t.partOf[m.group[b]] == 1 || t.partOf[m.group[c]] == 1)) continue;
                     int ra = R(a), rb = R(b), rc = R(c);
                     bool merged = t.rep[m.group[a]] >= 0 || t.rep[m.group[b]] >= 0 || t.rep[m.group[c]] >= 0;
                     if (merged)
@@ -2321,9 +2448,12 @@ namespace AviCreatorEssentials
 
         void OnGUI()
         {
-            m_Scroll = EditorGUILayout.BeginScrollView(m_Scroll);
+            // no sideways scrolling: everything is laid out at the window's width (long rows wrap or shrink instead)
+            m_Scroll = EditorGUILayout.BeginScrollView(m_Scroll, false, false, GUIStyle.none, GUI.skin.verticalScrollbar, GUIStyle.none);
+            EditorGUILayout.BeginVertical(GUILayout.Width(Mathf.Max(200f, position.width - 18f)));
             if (!m_Active) DrawSetup(); else DrawSession();
             if (!string.IsNullOrEmpty(m_Status)) EditorGUILayout.HelpBox(m_Status, MessageType.Info);
+            EditorGUILayout.EndVertical();
             EditorGUILayout.EndScrollView();
         }
 
@@ -2448,9 +2578,13 @@ namespace AviCreatorEssentials
             if (GUILayout.Button("Add bone slot")) m_TailBones.Add(null);
             EditorGUILayout.EndHorizontal();
             m_BoneThreshold = EditorGUILayout.Slider("Min bone weight", m_BoneThreshold, 0.05f, 1f);
-            m_P.fluffDetect = EditorGUILayout.Slider(new GUIContent("Fluff detection", "How far a piece has to stick out of the tail's tube to count as fluff. Lower finds more fluff."), m_P.fluffDetect, 1.1f, 4f);
+            m_P.fluffCarve = EditorGUILayout.ToggleLeft(new GUIContent("Also take bumps on the tail as fluff", "Off: only separate pieces count as fluff, and the whole tail surface becomes the ball. On: parts that stick out of the tail's tube are split off as fluff too (for tufts modelled into the tail)."), m_P.fluffCarve);
+            using (new EditorGUI.DisabledScope(!m_P.fluffCarve))
+                m_P.fluffDetect = EditorGUILayout.Slider(new GUIContent("Bump detection", "How far a part has to stick out of the tail's tube to count as fluff. Lower finds more."), m_P.fluffDetect, 1.1f, 4f);
             if (GUILayout.Button("Select tail from bones (and find the fluff)", GUILayout.Height(26))) AutoDetect();
             if (GUILayout.Button("Re-detect fluff in the current tail selection")) { PushUndo(); SplitFluff(); m_OverlayDirty = true; SceneView.RepaintAll(); }
+            if (GUILayout.Button(new GUIContent("Complete half-selected mesh pieces", "Adds the rest of every connected mesh piece that is at least half selected to the part you're selecting into. Use it if part of the tail (like its root inside the body) stayed grey.")))
+            { PushUndo(); int n = CompletePieces(m_ActivePart); m_Status = n > 0 ? "Added " + n + " points." : "Nothing to add: no half-selected mesh pieces."; SceneView.RepaintAll(); }
 
             EditorGUILayout.Space(4);
             EditorGUILayout.BeginHorizontal();
@@ -2490,7 +2624,7 @@ namespace AviCreatorEssentials
                 if (GUILayout.Button("Look again")) { RefitAll(); Recompute(false); }
                 return;
             }
-            EditorGUILayout.HelpBox("The whole tail surface is spread evenly over a smooth ball (grey = original centre line, orange = the ball), and each tuft of fluff is moved onto the ball as a whole piece so it keeps its shape. Drag the arrow at the far end in the Scene view to set the size, or use the sliders. Fit: tail " + (m_Fit.total * 100f).ToString("0.#") + " cm long, " + m_Shards.Count + " tuft" + (m_Shards.Count == 1 ? "" : "s") + " of fluff.", MessageType.None);
+            EditorGUILayout.HelpBox("The whole tail surface is spread evenly over a smooth ball (grey = original centre line, orange = the ball), and the fluff tufts are evened out and set around the ball's edge as fur points. Drag the arrow at the far end in the Scene view to set the size, or use the sliders. Fit: tail " + (m_Fit.total * 100f).ToString("0.#") + " cm long" + (m_Fit.closed ? " (its own piece, so it becomes a whole ball sunk into the body)" : " (joined to the body, so the ball keeps its root ring)") + ", " + m_Shards.Count + " tuft" + (m_Shards.Count == 1 ? "" : "s") + " of fluff.", MessageType.None);
 
             bool flip = EditorGUILayout.Toggle(new GUIContent("Swap root and tip", "Use this if the ball ends up on the wrong end (the end attached to the body is the root)."), m_P.flipBase);
             if (flip != m_P.flipBase) { PushUndo(); m_P.flipBase = flip; RefitAll(); Recompute(false); SceneView.RepaintAll(); }
@@ -2499,23 +2633,37 @@ namespace AviCreatorEssentials
             EditorGUILayout.LabelField("Ball", EditorStyles.boldLabel);
             BeginParamEdit();
             EditorGUI.BeginChangeCheck();
-            P.length = EditorGUILayout.Slider(new GUIContent("Size", "How long the ball is, as a share of the original tail's length."), P.length, 0.05f, 1.5f);
-            P.width = EditorGUILayout.Slider(new GUIContent("Width", "1 = a round ball, lower = narrower and longer, higher = a flatter, wider puff."), P.width, 0.3f, 2f);
-            P.smooth = EditorGUILayout.Slider(new GUIContent("Smooth / round", "1 = a perfectly smooth ball. Lower keeps more of the original tail's bumps and fluffy edges."), P.smooth, 0f, 1f);
+            P.length = EditorGUILayout.Slider(new GUIContent("Size", "The ball's size, as a share of the original tail's length."), P.length, 0.05f, 1f);
+            P.width = EditorGUILayout.Slider(new GUIContent("Width", "1 = round, lower = narrower, higher = a wider puff."), P.width, 0.3f, 2f);
+            P.depth = EditorGUILayout.Slider(new GUIContent("Depth", "How far it sticks out compared with its width. 1 = a full sphere, lower = flatter against the body."), P.depth, 0.3f, 1.5f);
+            if (m_Fit.closed)
+            {
+                P.pinch = EditorGUILayout.Slider(new GUIContent("Narrower at the body", "How much the ball narrows towards the body, so it doesn't bulge where it joins."), P.pinch, 0f, 0.8f);
+                P.sink = EditorGUILayout.Slider(new GUIContent("Sink into the body", "How much of the ball sits inside the body. 0 = the ball just touches it."), P.sink, 0f, 0.8f);
+                P.dropCm = EditorGUILayout.Slider(new GUIContent("Move down (cm)", "Moves the ball down from where the tail's root goes into the body. Negative moves it up."), P.dropCm, -15f, 15f);
+            }
+            else P.neck = EditorGUILayout.Slider(new GUIContent("Root blend", "How much of the tail, from the body, eases from the original root into the ball. Higher = a softer join."), P.neck, 0.01f, 0.4f);
+            P.smooth = EditorGUILayout.Slider(new GUIContent("Smooth / round", "1 = a perfectly smooth ball. Lower keeps more of the original tail's bumps."), P.smooth, 0f, 1f);
             P.round = EditorGUILayout.Slider(new GUIContent("Bunny tail amount", "0 = the original tail, 1 = the full bunny tail. In between morphs from one to the other."), P.round, 0f, 1f);
-            P.neck = EditorGUILayout.Slider(new GUIContent("Root blend", "How much of the tail, from the body, eases from the original root into the ball. Higher = a softer join."), P.neck, 0.01f, 0.4f);
-            P.tiltDeg = EditorGUILayout.Slider(new GUIContent("Tilt up / down", "Positive lifts the ball, negative drops it."), P.tiltDeg, -60f, 90f);
+            P.tiltDeg = EditorGUILayout.Slider(new GUIContent("Tilt up / down", "Positive points the ball more upwards, negative more downwards."), P.tiltDeg, -60f, 90f);
             P.sideDeg = EditorGUILayout.Slider("Turn sideways", P.sideDeg, -90f, 90f);
 
             EditorGUILayout.Space(4);
             EditorGUILayout.LabelField("Fluff", EditorStyles.boldLabel);
             if (m_Shards.Count == 0)
-                EditorGUILayout.HelpBox("No fluff is selected, so only the main tail changes. Select the little tufts as Fluff in the Select tab to have them come out of the ball.", MessageType.None);
-            P.fluffSize = EditorGUILayout.Slider(new GUIContent("Size", "How big each tuft is compared with the original."), P.fluffSize, 0.1f, 3f);
-            P.fluffAuto = EditorGUILayout.Toggle(new GUIContent("Also shrink with the tail", "On: the tufts get smaller as the tail gets shorter, so they stay in proportion to the ball."), P.fluffAuto);
-            P.fluffSpread = EditorGUILayout.Slider(new GUIContent("Spread over the ball", "0 keeps each tuft at the same relative spot along the tail. 1 spreads them out evenly from the middle of the ball to its far end."), P.fluffSpread, 0f, 1f);
-            P.fluffStandOutDeg = EditorGUILayout.Slider(new GUIContent("Stand out angle", "Turns each tuft away from the surface so it sticks out instead of lying flat. Negative lays it flatter."), P.fluffStandOutDeg, -45f, 80f);
-            P.fluffLiftCm = EditorGUILayout.Slider(new GUIContent("Push out / into the ball (cm)", "Lifts the tufts off the surface. Negative sinks them in; use it if they float or poke through."), P.fluffLiftCm, -3f, 3f);
+                EditorGUILayout.HelpBox("No fluff is selected, so only the main tail changes. Select the separate tufts as Fluff in the Select tab to have them come out of the ball.", MessageType.None);
+            P.fluffHide = EditorGUILayout.ToggleLeft(new GUIContent("Hide the fluff", "Takes the tufts away: they are removed when baked, and shrunk away inside the ball in a blend shape."), P.fluffHide);
+            using (new EditorGUI.DisabledScope(P.fluffHide))
+            {
+                P.fluffSize = EditorGUILayout.Slider(new GUIContent("Size", "Every tuft gets about the same length. 1 = about the ball's radius."), P.fluffSize, 0.1f, 3f);
+                P.fluffRing = EditorGUILayout.Slider(new GUIContent("Where on the ball", "Where the tufts come out: 0 = at the body, 0.5 = the ball's edge, 1 = its far end."), P.fluffRing, 0f, 1f);
+                P.fluffArc = EditorGUILayout.Slider(new GUIContent("Spread around (°)", "How far around the ball the tufts go, centred on the bottom. 360 = all the way round."), P.fluffArc, 0f, 360f);
+                P.fluffTurnDeg = EditorGUILayout.Slider(new GUIContent("Turn around (°)", "Turns the whole set of tufts around the ball."), P.fluffTurnDeg, -180f, 180f);
+                P.fluffDroop = EditorGUILayout.Slider(new GUIContent("Flow down", "How much the tufts flow down over the ball."), P.fluffDroop, 0f, 2f);
+                P.fluffAway = EditorGUILayout.Slider(new GUIContent("Flow back", "How much they flow back over the ball's edge, towards the body."), P.fluffAway, -1f, 2f);
+                P.fluffStandOutDeg = EditorGUILayout.Slider(new GUIContent("Lift tips (°)", "How much the tips lift off the ball. 0 = lying flat on it."), P.fluffStandOutDeg, -20f, 80f);
+                P.fluffLiftCm = EditorGUILayout.Slider(new GUIContent("Push out / into the ball (cm)", "Lifts the tufts off the surface. Negative sinks them in; use it if they float or poke through."), P.fluffLiftCm, -3f, 3f);
+            }
 
             EditorGUILayout.Space(4);
             EditorGUILayout.LabelField("Polygons and bones", EditorStyles.boldLabel);
@@ -2531,10 +2679,10 @@ namespace AviCreatorEssentials
             EditorGUILayout.Space(4);
             EditorGUILayout.BeginHorizontal();
             if (GUILayout.Button("Preset: Bunny tail")) { PushUndo(); P.ResetBunny(); Recompute(false); }
-            if (GUILayout.Button("Preset: Big puff")) { PushUndo(); P.ResetBunny(); P.length = 0.4f; P.width = 1.15f; P.smooth = 0.75f; P.fluffSize = 1.3f; P.fluffStandOutDeg = 35f; Recompute(false); }
-            if (GUILayout.Button("Preset: Cotton ball")) { PushUndo(); P.ResetBunny(); P.length = 0.2f; P.smooth = 1f; P.fluffSize = 0.7f; P.fluffSpread = 0.3f; P.fluffStandOutDeg = 10f; Recompute(false); }
+            if (GUILayout.Button("Preset: Big puff")) { PushUndo(); P.ResetBunny(); P.length = 0.22f; P.width = 1.1f; P.depth = 0.9f; P.fluffSize = 1.2f; Recompute(false); }
+            if (GUILayout.Button("Preset: Cotton ball")) { PushUndo(); P.ResetBunny(); P.length = 0.12f; P.depth = 1f; P.pinch = 0.15f; P.fluffSize = 0.7f; P.fluffArc = 360f; Recompute(false); }
             EditorGUILayout.EndHorizontal();
-            if (GUILayout.Button("No change (original tail)")) { PushUndo(); bool fl = P.flipBase; float fd = P.fluffDetect; P.ResetIdentity(); P.flipBase = fl; P.fluffDetect = fd; Recompute(false); }
+            if (GUILayout.Button("No change (original tail)")) { PushUndo(); P.ResetIdentity(); Recompute(false); }
         }
     }
 }

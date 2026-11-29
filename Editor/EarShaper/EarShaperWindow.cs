@@ -153,13 +153,17 @@ namespace AviCreatorEssentials
 
         // ───────────────────────── lifecycle ─────────────────────────
 
+        // The session lives as long as the window: Unity hides (disables) docked windows when you maximize another view
+        // and shows them again after, so only closing the window, a script reload or Play mode ends it.
         void OnEnable()
         {
+            Unsubscribe();
             SceneView.duringSceneGui += OnSceneGUI;
             EditorSceneManager.sceneSaving += OnSceneSaving;
             EditorSceneManager.sceneSaved += OnSceneSaved;
             EditorApplication.playModeStateChanged += OnPlayMode;
             Undo.undoRedoPerformed += OnUndoRedo;
+            AssemblyReloadEvents.beforeAssemblyReload += OnBeforeReload;
             m_ShowColors = EditorPrefs.GetBool(ShowColorsPref, true);
             RefreshResume();
         }
@@ -172,13 +176,25 @@ namespace AviCreatorEssentials
             SceneView.RepaintAll();
         }
 
-        void OnDisable()
+        void Unsubscribe()
         {
             SceneView.duringSceneGui -= OnSceneGUI;
             EditorSceneManager.sceneSaving -= OnSceneSaving;
             EditorSceneManager.sceneSaved -= OnSceneSaved;
             EditorApplication.playModeStateChanged -= OnPlayMode;
             Undo.undoRedoPerformed -= OnUndoRedo;
+            AssemblyReloadEvents.beforeAssemblyReload -= OnBeforeReload;
+        }
+
+        void OnBeforeReload()
+        {
+            // the session can't survive a script reload, so put the avatar back first
+            if (m_Active) EndSession(true);
+        }
+
+        void OnDestroy()
+        {
+            Unsubscribe();
             if (m_Active) EndSession(true);
             if (m_OverlayMat != null) DestroyImmediate(m_OverlayMat);
             if (m_HoverMesh != null) DestroyImmediate(m_HoverMesh);
@@ -1793,20 +1809,10 @@ namespace AviCreatorEssentials
                     if ((t.posWork[i] - t.posOrig[i]).sqrMagnitude > 1e-14f) b.Encapsulate(t.posWork[i]);
                 m.bounds = b;
 
-                // reopening: overwrite the earlier result in place so everything that points at it keeps working
-                Mesh existing = t.loaded != null ? t.loaded.result : null;
-                if (existing != null)
-                {
-                    EditorUtility.CopySerialized(m, existing);
-                    DestroyImmediate(m);
-                    m = existing;
-                    EditorUtility.SetDirty(m);
-                }
-                else
-                {
-                    string path = AssetDatabase.GenerateUniqueAssetPath(Folder + "/" + APUtil.SafeFileName(m.name) + ".asset");
-                    AssetDatabase.CreateAsset(m, path);
-                }
+                // always a new mesh file: overwriting the earlier result in place leaves a skinned renderer that already uses it
+                // drawing stale data (or nothing, if the vertex count changed). The earlier file is kept so Ctrl+Z can go back to it.
+                string path = AssetDatabase.GenerateUniqueAssetPath(Folder + "/" + APUtil.SafeFileName(m.name) + ".asset");
+                AssetDatabase.CreateAsset(m, path);
 
                 Undo.RecordObject(t.renderer, "Apply ear shape");
                 if (t.filter != null && t.smr == null) Undo.RecordObject(t.filter, "Apply ear shape");
@@ -1856,9 +1862,12 @@ namespace AviCreatorEssentials
 
         void OnGUI()
         {
-            m_Scroll = EditorGUILayout.BeginScrollView(m_Scroll);
+            // no sideways scrolling: everything is laid out at the window's width (long rows wrap or shrink instead)
+            m_Scroll = EditorGUILayout.BeginScrollView(m_Scroll, false, false, GUIStyle.none, GUI.skin.verticalScrollbar, GUIStyle.none);
+            EditorGUILayout.BeginVertical(GUILayout.Width(Mathf.Max(200f, position.width - 18f)));
             if (!m_Active) DrawSetup(); else DrawSession();
             if (!string.IsNullOrEmpty(m_Status)) EditorGUILayout.HelpBox(m_Status, MessageType.Info);
+            EditorGUILayout.EndVertical();
             EditorGUILayout.EndScrollView();
         }
 

@@ -11,7 +11,8 @@ namespace AviCreatorEssentials
         public string rendererName;
         public Mesh original;        // the untouched mesh the selection was made on
         public Mesh result;          // the mesh that was put on the avatar
-        public int[] selectedTris;   // the selected polygons (triangle numbers of the original mesh)
+        public int[] selectedTris;   // the polygons removed or hidden (triangle numbers of the original mesh)
+        public int[] resizedTris;    // the polygons resized with the sliders
     }
 
     /// <summary>Saved next to the generated meshes. It is only used by the Polygon Hider to resume editing and is never part of the avatar.</summary>
@@ -21,5 +22,6 @@ namespace AviCreatorEssentials
         public int action;                       // 0 = remove, 1 = hide with a blend shape
         public string shapeName = "HiddenParts";
         public bool defaultOn = true;
+        public float resizeSize = 1f, resizeLength = 1f, resizeWidth = 1f;
     }
 }
