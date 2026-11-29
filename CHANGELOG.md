@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.24.0
+
+- **Tail Shaper makes a smooth, round bunny tail.** The old version squeezed the tail along its centre line, which crinkled and folded it. Now the whole tail surface is spread evenly over a smooth ball: every point keeps its side of the tail and its place from root to tip, spaced by area so polygons don't bunch up, overlap or fold, then the surface is relaxed. The ball's root ring sits exactly on the tail's root, so it joins the body cleanly.
+  - New **Smooth / round** slider: 1 is a perfectly smooth ball, lower keeps some of the tail's own bumps and fluffy edges. **Width** makes it narrower or a wider puff, **Size** (or the arrow at the far end) sets how big it is.
+  - **Bunny tail amount** morphs from the original tail (0) to the full bunny tail (1). **Root blend** sets how softly it joins the body.
+  - The fluff tufts are carried onto the ball's surface at the same angle, so they come out of it naturally. **Spread over the ball** spreads them evenly from the middle to the far end.
+- **Simplify tail bones** (on by default): when you apply, a `BunnyTail_Ball` bone (with `BunnyTail_BallEnd` at the far end) is added at the tail's root, and the tail and fluff are weighted to it instead of the long chain of tail bones, so the ball moves as one piece. If the tail had a VRChat PhysBone, a copy goes onto the ball bone and the old one is turned off (not deleted). Untick it to keep the original bones.
+- **Tail polygon reducer**: the **Tail polygons (%)** slider merges points that are close together on the ball and removes the triangles between them when baked. The fluff, the root ring and everything joined to them are kept. It needs **Save as: Bake**, because a blend shape has to keep every polygon of the original tail.
+- **Show selection colours (H)** in the Tail Shaper and the Ear Shaper: turn off the orange/green (or part) tint to see what the tail or ears really look like while you shape them, without applying first. **H** toggles it in the Scene view.
+- Tails shaped with 0.23 reopen with the new ball settings filled in.
+
 ## 0.23.1
 
 - Fixed a compile error in the Polygon Hider (`OutOutAction`) that stopped the whole package from compiling, so 0.23.0's new tools (Tail Shaper, Remove or Hide Polygons) never showed up in the menu.

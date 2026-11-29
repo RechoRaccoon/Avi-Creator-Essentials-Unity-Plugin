@@ -124,6 +124,8 @@ namespace AviCreatorEssentials
         Material m_OverlayMat;
         Mesh m_HoverMesh;
         bool m_OverlayDirty;
+        bool m_ShowColors = true;
+        const string ShowColorsPref = "AviCreatorEssentials.EarShaper.ShowColors";
         List<EarPart> m_Parts = new List<EarPart>();
         int m_ActivePart;
 
@@ -158,7 +160,16 @@ namespace AviCreatorEssentials
             EditorSceneManager.sceneSaved += OnSceneSaved;
             EditorApplication.playModeStateChanged += OnPlayMode;
             Undo.undoRedoPerformed += OnUndoRedo;
+            m_ShowColors = EditorPrefs.GetBool(ShowColorsPref, true);
             RefreshResume();
+        }
+
+        void SetShowColors(bool on)
+        {
+            m_ShowColors = on;
+            EditorPrefs.SetBool(ShowColorsPref, on);
+            Repaint();
+            SceneView.RepaintAll();
         }
 
         void OnDisable()
@@ -1561,12 +1572,20 @@ namespace AviCreatorEssentials
                 EnsureOverlayMat();
                 if (m_OverlayMat != null && sv.camera != null)
                 {
-                    foreach (var t in m_Sess)
-                        if (t.overlay != null && t.overlay.vertexCount > 0)
-                            Graphics.DrawMesh(t.overlay, Matrix4x4.identity, m_OverlayMat, 0, sv.camera);
+                    if (m_ShowColors)
+                        foreach (var t in m_Sess)
+                            if (t.overlay != null && t.overlay.vertexCount > 0)
+                                Graphics.DrawMesh(t.overlay, Matrix4x4.identity, m_OverlayMat, 0, sv.camera);
                     if (m_Mode == Mode.Select && m_SelTool == SelTool.Linked && m_HoverMesh != null && m_HoverMesh.vertexCount > 0)
                         Graphics.DrawMesh(m_HoverMesh, Matrix4x4.identity, m_OverlayMat, 0, sv.camera);
                 }
+            }
+
+            if (e.type == EventType.KeyDown && e.keyCode == KeyCode.H && !e.control && !e.command && !e.alt && !e.shift)
+            {
+                SetShowColors(!m_ShowColors);
+                e.Use();
+                return;
             }
 
             if (e.type == EventType.KeyDown && e.keyCode == KeyCode.L && m_Mode == Mode.Select && !e.control && !e.command && !e.alt)
@@ -1892,6 +1911,8 @@ namespace AviCreatorEssentials
             string[] names = { "1  Select", "2  Shape", "3  Sculpt" };
             int mi = GUILayout.Toolbar((int)m_Mode, names, GUILayout.Height(26));
             if (mi != (int)m_Mode) SetMode((Mode)mi);
+            bool sc = EditorGUILayout.ToggleLeft(new GUIContent("Show selection colours (H)", "The coloured tint over the selected parts. Turn it off to see what the ears really look like while you shape them. H toggles it in the Scene view."), m_ShowColors);
+            if (sc != m_ShowColors) SetShowColors(sc);
             EditorGUILayout.Space(4);
 
             DrawParts();

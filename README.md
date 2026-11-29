@@ -37,7 +37,7 @@ Open it from **Tools › Avi Creator Essentials › Ear Shaper (Bunny Ears)…**
 2. **Parts**: the ear and its inner fluff are separate parts, each with its own selection and settings. The dot picks the part you are editing.
 3. **Select**: paint over the ears (left-drag, **Ctrl** removes), or use the **Linked** tool / the **L** key to take a whole UV island or connected mesh part at once (Shift+L removes), or press **Find ear bones** then **Select vertices weighted to these bones**. Symmetry does both ears at once. **Blend into surroundings** controls how softly each part's change fades out.
 4. **Shape**: for an Ear part, drag the arrow at the tip (or use **Length**), raise **Bunny profile** to turn the pointed triangle into a rounded oval, and use Width, Thickness, Curl, Bend, Twist and Tilt to taste. For an Inner fluff part, set how much it stretches with the ear, where it starts and ends, its width, thickness, and how far it sits in the ear.
-5. **Sculpt**: Grab, Smooth and Inflate (Shift deflates) for hand finishing. It is its own layer, so you can still change the sliders afterwards.
+5. **Sculpt**: Grab, Smooth and Inflate (Shift deflates) for hand finishing. It is its own layer, so you can still change the sliders afterwards. Untick **Show selection colours** (or press **H** in the Scene view) to see the ears without the coloured tint.
 6. **Finish**: choose **Blend shape** (the original ears are kept and the bunny ears are a shape you can toggle in-game, on by default) or **Bake**. The new mesh is saved in `Assets/Avi Creator Essentials Data/Generated/EarShaper` and the original mesh is not changed.
 
 To adjust later, add the same mesh again and press **Resume shaping**. Keep the `…_EarShaperSettings.asset` file that was saved next to the mesh; it holds your parts, selections, sliders and sculpting.
@@ -46,12 +46,13 @@ Because bone weights stay where they are, the ears keep moving with your ear bon
 
 ## Tail Shaper
 
-Open it from **Tools › Avi Creator Essentials › Tail Shaper (Bunny Tail)…**, or right-click a mesh in the Hierarchy › **Avi Creator Essentials › Reshape Tail…**. It turns a long tail into a short, round bunny tail on the mesh itself, without touching bones, bone weights or UVs.
+Open it from **Tools › Avi Creator Essentials › Tail Shaper (Bunny Tail)…**, or right-click a mesh in the Hierarchy › **Avi Creator Essentials › Reshape Tail…**. It turns a long tail into a short, smooth, round bunny tail on the mesh itself. UVs stay as they are.
 
 1. Pick the avatar root, add the mesh with the tail (and a separate fluff mesh if there is one), and press **Start shaping**.
 2. **Select**: press **Find tail bones**, then **Select tail from bones (and find the fluff)**. The main tail surface turns orange (Tail) and the tufts green (Fluff). Fix anything with the brush or with **L** / **Shift+L** over a piece, switching between Tail and Fluff at the top. Lower **Fluff detection** if tufts are missed, raise it if parts of the tail are taken as fluff.
-3. **Shape**: start with a preset (**Bunny tail**, **Big puff**, **Cotton ball**), then adjust Length (or drag the arrow at the tip), Width, Bunny roundness, Neck, Straighten, Tilt and Turn. The fluff sliders set each tuft's size, how far they spread over the ball, how much they stand out and how deep they sit. If the ball ends up at the wrong end, tick **Swap root and tip**.
-4. **Finish**: **Blend shape** (on by default, toggle it in-game) or **Bake**. The new mesh is saved in `Assets/Avi Creator Essentials Data/Generated/TailShaper`. Add the same mesh again and press **Resume shaping** to adjust later; keep the `…_TailShaperSettings.asset` file.
+3. **Shape**: the tail surface is spread evenly over a smooth ball, and each tuft of fluff is moved onto the ball. Start with a preset (**Bunny tail**, **Big puff**, **Cotton ball**), then adjust **Size** (or drag the arrow at the far end), **Width**, **Smooth / round** (1 = a perfectly smooth ball, lower keeps some of the tail's bumps), **Bunny tail amount**, **Root blend**, **Tilt** and **Turn**. The fluff sliders set each tuft's size, how far they spread over the ball, how much they stand out and how deep they sit. If the ball ends up at the wrong end, tick **Swap root and tip**. Untick **Show selection colours** (or press **H** in the Scene view) to see the real result without the orange and green tint.
+4. **Polygons and bones**: **Tail polygons (%)** reduces the polygons of the tail surface (needs **Save as: Bake**). **Simplify tail bones** (on by default) adds one `BunnyTail_Ball` bone at the tail's root and weights the tail to it instead of the long chain, so the ball moves as one piece; if the tail had a PhysBone, a copy goes onto the ball bone and the old one is turned off.
+5. **Finish**: **Blend shape** (on by default, toggle it in-game) or **Bake**. The new mesh is saved in `Assets/Avi Creator Essentials Data/Generated/TailShaper`. Add the same mesh again and press **Resume shaping** to adjust later; keep the `…_TailShaperSettings.asset` file.
 
 ## Polygon Hider
 
